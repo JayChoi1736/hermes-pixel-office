@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixel Office</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="office.css">
+<script type="module" src="office.js"></script>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <p id="summary"></p>
+  <button id="ask" type="button" hidden></button>
+  <ul id="projects"></ul>
+</header>
+<main id="scene">
+  <canvas id="room" aria-hidden="true"></canvas>
+  <section id="wall"></section>
+  <button id="lead" type="button" hidden></button>
+  <section id="desks"></section>
+  <canvas id="moving" aria-hidden="true"></canvas>
+</main>
+<div id="log" role="log"></div>
+<dialog id="panel" aria-labelledby="panel-title">
+  <article>
+    <button id="close" type="button">×</button>
+    <h2 id="panel-title"></h2>
+    <div id="panel-body"></div>
+  </article>
+</dialog>
+</body>
+</html>
