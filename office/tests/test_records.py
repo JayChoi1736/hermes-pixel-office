@@ -243,6 +243,34 @@ class Questions(OfficeCase):
         self.demo.comment(card, "[BLOCKED] after all")
         self.assertEqual(self.records.card(card)["reason"], "after all")
 
+    def test_an_answer_closes_what_was_said_before_it(self):
+        def block(card, text):
+            self.demo.event(card, "blocked", reason=text)
+
+        comment = self.demo.comment
+        asked, answer, new = (comment, "[QUESTION]\nWhich dye?"), (comment, "[DECIDED] blue"), (block, "shop closed\nmore")
+        for seconds in (1, 0):      # records of one second have no order between comments and events
+            for reason, *records in (("shop closed", asked, answer, new),
+                                     ("shop closed", asked, (block, "[QUESTION]\nWhich dye?"), answer, new),
+                                     ("shop closed", (comment, "[BLOCKED] sold out"), answer, new),
+                                     ("shop closed", asked, answer, (comment, "[BLOCKED] shop closed"), (block, "notes")),
+                                     ("", asked, answer),
+                                     ("", asked, (block, "[QUESTION]\nWhich dye?"), answer),
+                                     ("two dyes fit", asked, (block, "two dyes fit"), answer)):
+                card = self.demo.card("shop", "one", "maker", "blocked")
+                for write, text in records:
+                    self.clock.sleep(seconds)
+                    write(card, text)
+                details = self.records.card(card)
+                self.assertEqual((details["question"], details["reason"], self.texts()), ("", reason, []),
+                                 (seconds, [text for _, text in records]))
+
+    def test_the_mark_of_a_block_is_not_part_of_its_reason(self):
+        for text in ("[QUESTION]\nWhich dye?", "[BLOCKED] Which dye?", "[ON HOLD] Which dye?\nmore"):
+            card = self.demo.card("shop", "one", "maker", "blocked")
+            self.demo.event(card, "blocked", reason=text)
+            self.assertEqual(self.records.card(card)["reason"], "Which dye?")
+
     def test_a_long_question_and_a_long_reason_are_not_cut(self):
         long = "Sew a long tail " * 200 + "at last"
         card = self.ask(f"[QUESTION] {long}", f"[BLOCKED] {long}\nmore")
