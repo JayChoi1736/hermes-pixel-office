@@ -54,8 +54,10 @@ The plugin in the root of this repository also uses port 8113. Set another `port
   at the same time. The other changes appear at once. Loading the page replays nothing.
 - When a card has an open question for you, the lead bot stands by the door with the number of questions.
 
-Select a worker or a paper to open its card. Select a name to list all jobs of that bot. Select the lead at the door to
-read the questions. Tab, Enter, and Esc work too. If your system asks for reduced motion, nobody walks.
+Select a worker or a paper to open its card. The card shows its full title, an open question, the first line of a newer
+reason if there is one, and the last five tool uses of its worker. Select a name to list all jobs of that bot. Select
+the lead at the door to read the questions. Tab, Enter, and Esc work too. If your system asks for reduced motion, nobody
+walks.
 
 ## Open it on a phone
 

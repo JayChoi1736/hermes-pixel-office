@@ -19,6 +19,7 @@ DONE_SECONDS = 24 * 3600       # how long a finished card stays on the wall
 ACTIVE_SECONDS = 300           # a session without a sign of life for this long is not shown as working
 HANDOFF_SECONDS = 900          # how far back a page that was in the background can catch up
 HANDOFF_ROWS = 3000            # and at most this many event rows per board, so that the read stays short
+TITLE = 4000                   # no real title is this long; the page itself shortens what it writes on a paper
 
 WAITING = ("blocked", "ready", "todo", "scheduled", "triage")   # also the order on the wall
 STAGES = ("waiting", "development", "review", "done")
@@ -211,7 +212,7 @@ class Records:
                 runs.append(run)
             stage = self._stage(row["status"], run)
             who = run["profile"] if run else row["assignee"] or ""
-            cards.append({"id": card_id, "board": board.slug, "title": clean(row["title"], 200),
+            cards.append({"id": card_id, "board": board.slug, "title": clean(row["title"], TITLE),
                           "ticket": self.ticket_of(row["title"]), "stage": stage, "blocked": row["status"] == "blocked",
                           "profile": who, "who": self.name(who), "order": self._order(row)})
         cursor = db.execute("SELECT coalesce(max(id), 0) FROM task_events").fetchone()[0]
@@ -262,20 +263,22 @@ class Records:
             elif row["kind"] == "changes_requested":
                 giver, taker = data.get("reviewer") or giver, data.get("implementer") or ""
             found.append({"board": board.slug, "event": row["id"], "kind": row["kind"], "at": row["created_at"],
-                          "card": f"{board.slug}/{row['task_id']}", "title": clean(row["title"], 200),
+                          "card": f"{board.slug}/{row['task_id']}", "title": clean(row["title"], TITLE),
                           "from": str(giver), "to": str(taker)})
         return found
 
     def _questions(self, db, board, tasks):
         found = []
         for task in tasks:
-            comments = db.execute("SELECT id, body, created_at FROM task_comments WHERE task_id=? ORDER BY id DESC",
-                                  (task["id"],)).fetchall()
-            question = self._open_question(db, task["id"], comments)
+            question = self._open_question(db, task["id"], self._comments(db, task["id"]))
             if question:
-                found.append({"card": f"{board.slug}/{task['id']}", "title": clean(task["title"], 200),
+                found.append({"card": f"{board.slug}/{task['id']}", "title": clean(task["title"], TITLE),
                               "text": self._question_text(question), "at": question["created_at"]})
         return sorted(found, key=lambda item: item["at"])
+
+    @staticmethod
+    def _comments(db, task_id):
+        return db.execute("SELECT body, created_at FROM task_comments WHERE task_id=? ORDER BY id DESC", (task_id,)).fetchall()
 
     def _open_question(self, db, task_id, comments):
         """The newest question, unless a later comment decided it or put the card on hold."""
@@ -389,12 +392,15 @@ class Records:
                                 f"task_runs r ON r.id = e.run_id WHERE e.task_id=? AND e.kind IN "
                                 f"({','.join('?' * len(TIMELINE))}) ORDER BY e.id", (task_id, *TIMELINE)).fetchall()
             stuck = task["status"] in ("blocked", "triage")
-            reason = self._reason(db, task_id, events) if stuck else ""
-            newest = next((event["kind"] for event in reversed(events) if event["kind"] in BLOCKS), "")
+            comments = self._comments(db, task_id) if stuck else []
+            question = self._open_question(db, task_id, comments)
+        reason = self._reason(comments, events, question) if stuck else ""
+        newest = next((event["kind"] for event in reversed(events) if event["kind"] in BLOCKS), "")
         ticket = self.ticket_of(task["title"])
         base = self.config.jira_base_url.rstrip("/")
-        return {"id": card_id, "title": clean(task["title"], 300), "ticket": ticket, "reason": reason,
-                "gave_up": stuck and not reason and newest == "gave_up",
+        return {"id": card_id, "title": clean(task["title"], TITLE), "ticket": ticket,
+                "question": self._question_text(question) if question else "", "reason": reason,
+                "gave_up": stuck and not question and not reason and newest == "gave_up",
                 "url": f"{base}/browse/{ticket}" if base and ticket else "",
                 "returned": sum(event["kind"] == "changes_requested" for event in events),
                 "timeline": self._timeline(events)}
@@ -414,10 +420,14 @@ class Records:
                 steps.append({"step": step, "who": self.name(str(who)), "at": event["created_at"]})
         return steps[-40:]
 
-    def _reason(self, db, task_id, events):
+    def _reason(self, comments, events, question):
+        """Why a card is stuck, in one line. Next to an open question only what was said after it: a newer reason,
+        but not a hold, because a hold after an open question has ended."""
         marks = self.config.marks
-        for note in db.execute("SELECT body FROM task_comments WHERE task_id=? ORDER BY id DESC", (task_id,)):
-            for mark in (marks.reason, marks.question, marks.hold):
+        for note in comments:       # newest first
+            if note is question:
+                return ""
+            for mark in (marks.reason,) if question else (marks.reason, marks.question, marks.hold):
                 if note["body"].startswith(mark):
                     return self._first_line(note["body"][len(mark):])
         for event in reversed(events):
@@ -432,7 +442,7 @@ class Records:
         return next((line.strip() for line in clean(text, 4000).splitlines() if line.strip()), "")[:400]
 
     def activities(self, profile, session):
-        """The last five activities of a session, or of the profile's latest session. Repeats count once."""
+        """The last five activities of a session, or of the profile's latest session. Every use of a tool is one."""
         path = self.session_files().get(profile)
         if path is None:
             return []
@@ -442,10 +452,5 @@ class Records:
                                     "ORDER BY coalesce(last_activity_at, started_at) DESC LIMIT 1").fetchone()
                 session = latest["id"] if latest else ""
             rows = db.execute("SELECT tool_name, timestamp FROM messages WHERE session_id=? AND role='tool' "
-                              "ORDER BY id DESC LIMIT 80", (session,)).fetchall()
-        found = []
-        for row in rows:
-            activity = activity_of(row["tool_name"] or "unknown")
-            if not found or found[-1]["activity"] != activity:
-                found.append({"activity": activity, "at": row["timestamp"]})
-        return found[:5]
+                              "ORDER BY id DESC LIMIT 5", (session,)).fetchall()
+        return [{"activity": activity_of(row["tool_name"] or "unknown"), "at": row["timestamp"]} for row in rows]

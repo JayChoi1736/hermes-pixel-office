@@ -747,7 +747,6 @@ const PANELS = {
   async card(body, { card: id }) {
     const details = await get(`card?${new URLSearchParams({ id })}`);
     const card = cardOf(id), job = office.jobs.find((item) => item.card === id);
-    const question = office.questions.find((item) => item.card === id);
     if (card) {
       const stage = say(`stage.${card.stage}`), rows = [["panel.project", boardOf(card.board).name],
         ["panel.stage", card.blocked ? `${stage}, ${say("card.blocked")}` : stage], ["panel.who", card.who || say("panel.nobody")]];
@@ -761,8 +760,8 @@ const PANELS = {
       body.append(line);
     }
     const why = details.reason || (details.gave_up ? say("panel.gaveUp") : "");
-    if (question) body.append(make("h3", "", say("panel.question")), make("p", "quote", question.text));
-    else if (why) body.append(make("h3", "", say("panel.why")), make("p", "quote", why));
+    if (details.question) body.append(make("h3", "", say("panel.question")), make("p", "quote", details.question));
+    if (why) body.append(make("h3", "", say("panel.why")), make("p", "quote", why));
     if (job) {
       helperList(body, job);
       if (job.session) await recentActivities(body, job.profile, job.session);
