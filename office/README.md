@@ -109,6 +109,7 @@ Every setting is optional. `--config FILE` selects another file, and relative fo
 
 A question is open while its card is in triage or blocked and no later comment starts with a decision mark. A hold hides
 the question until the card is blocked again. The office shows the text of a question only above its first `---` line.
+When a card is blocked again after a decision, it shows the new reason and nothing that was said before the decision.
 
 ## What it reads and what it hides
 

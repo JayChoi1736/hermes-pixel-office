@@ -421,24 +421,36 @@ class Records:
 
     def _reason(self, comments, events, question):
         """Why the card is stuck now: (one line, whether its bot gave up without a word). The line is empty when the
-        last word is the open question, which the page shows in full."""
+        last word is the open question, which the page shows in full, or a question that has its answer."""
         marks = self.config.marks
         block = events[-1] if events and events[-1]["kind"] in BLOCKS else None
+        blocked = block["created_at"] if block else 0
         moved = next((event["created_at"] for event in reversed(events) if event["kind"] not in BLOCKS), 0)
+        answered = False
         for note in comments:       # newest first
-            mark = next((mark for mark in (marks.reason, marks.question, marks.hold) if note["body"].startswith(mark)), None)
-            over = mark == marks.hold and block and block["created_at"] > note["created_at"]
-            if over or note["created_at"] < moved:
-                break               # a hold that has ended, or words about an earlier block
+            mark, at = self._mark(note["body"]), note["created_at"]
+            if note["body"].startswith(marks.decision):
+                answered = answered or at >= blocked
+                if at <= blocked:
+                    break           # blocked again after this answer: it closed all that was said before
+            if at < moved or (mark == marks.hold and at < blocked):
+                break               # words about an earlier block, or a hold that has ended
             if note is question:
                 return "", False
-            if mark:
+            if mark and mark != marks.question:
                 return self._first_line(note["body"][len(mark):]), False
         if block is None:
             return "", False
         reason = str(payload_of(block).get("reason") or "")     # its "error" is not shown: it can quote the worker's output
-        line = "" if reason == "initial_status" else self._first_line(reason)
+        mark = self._mark(reason)
+        if reason == "initial_status" or (answered and mark == marks.question):
+            return "", False
+        line = self._first_line(reason[len(mark):])
         return line, not line and block["kind"] == "gave_up"
+
+    def _mark(self, text):
+        marks = self.config.marks
+        return next((mark for mark in (marks.reason, marks.question, marks.hold) if text.startswith(mark)), "")
 
     @staticmethod
     def _first_line(text):
