@@ -1,4 +1,4 @@
-"""Invented boards and sessions, to try the office without Hermes: python3 -m office.demo [--crowd] [--still]
+"""Invented boards and sessions, to try the office without Hermes: python3 -m office.demo [--crowd] [--busy N] [--still]
 
 Writes the few tables the office reads into office/demo-data/ and then plays an endless working day there.
 Everybody and everything in it is made up.
@@ -171,10 +171,14 @@ Recommendation: 1, because it needs no new parts.
 ---
 Wind tunnel notes, only for the makers."""
 MORE_PEOPLE = "ada ben cleo dov elsa finn gus hana ivo june kit lena milo nina".split()
+SMALL_JOBS = ("Paint the shop window sign for the spring sale", "[KITE-31] Count the reels in the back room",
+              "Sew the corner patches", "[KITE-32] Glue test", "Write the washing instructions for silk kites",
+              "[KITE-33] Pack the box kites", "Oil the reel", "[KITE-34] Label the shelves", "Sort the ribbons by colour",
+              "[KITE-35] Measure the attic")
 
 
 def fill(demo: Demo, crowd=False):
-    """The opening scene. With `crowd`, 20 characters and 60 cards."""
+    """The opening scene. With `crowd`, about 20 characters and 60 cards."""
     demo.board("default", "Paper Moon Cafe", "#f2c14e")
     demo.board("kite-shop", "Kite Shop", "#7fc8f8")
     demo.board("tide-clock", "Tide Clock", "#a8e6a1")
@@ -200,6 +204,10 @@ def fill(demo: Demo, crowd=False):
     demo.helper(busy, "read_file")
     demo.chat("writer", "discord", "demo-chat")
     demo.tool("writer", "demo-chat", "web_search")
+    for title, tool in (("[KITE-15] Stronger string for the big kites", "patch"), ("Softer bell at the cafe door", "terminal")):
+        card = demo.card("kite-shop" if title.startswith("[") else "default", title, "maker")
+        demo.start(card, "maker")
+        demo.work(card, tool)
 
     if crowd:
         boards = ("default", "kite-shop", "tide-clock")
@@ -217,6 +225,20 @@ def fill(demo: Demo, crowd=False):
             status = ("todo", "todo", "done", "review", "ready")[number % 5]
             demo.card(boards[number % 3], f"[TIDE-{300 + number}] Spare job {number + 1}", "maker", status,
                       completed_at=now - number * 60 if status == "done" else None)
+
+
+def fill_one_team(demo: Demo, jobs=7):
+    """One bot with many cards and two chats at the same time. Returns the cards."""
+    cards = []
+    for number in range(jobs):
+        card = demo.card("kite-shop", SMALL_JOBS[number % len(SMALL_JOBS)], "scout")
+        demo.start(card, "scout")
+        demo.work(card, ("read_file", "patch", "terminal", "", "web_search")[number % 5])
+        cards.append(card)
+    for source, tool in (("discord", "read_file"), ("slack", "web_search")):
+        demo.chat("scout", source, f"demo-{source}")
+        demo.tool("scout", f"demo-{source}", tool)
+    return cards
 
 
 def day(demo: Demo):
@@ -245,13 +267,16 @@ def day(demo: Demo):
 
 def main():
     parser = argparse.ArgumentParser(prog="python3 -m office.demo", description=__doc__.splitlines()[0])
-    parser.add_argument("--crowd", action="store_true", help="20 characters and 60 cards")
+    parser.add_argument("--crowd", action="store_true", help="about 20 characters and 60 cards")
+    parser.add_argument("--busy", type=int, default=0, metavar="N", help="one bot with N cards and two chats at once")
     parser.add_argument("--still", action="store_true", help="write the opening scene and stop")
     options = parser.parse_args()
     root = HERE / "demo-data"
     shutil.rmtree(root, ignore_errors=True)
     demo = Demo(root)
     fill(demo, options.crowd)
+    if options.busy:
+        fill_one_team(demo, options.busy)
     print(f"Invented office written to {root}", flush=True)
     if options.still:
         return

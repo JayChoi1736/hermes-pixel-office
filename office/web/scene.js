@@ -3,10 +3,11 @@
 
 export const DESK = 30;          // width of a desk
 export const ROW = 47;           // height of one row of desks, labels included
-export const CELL = 40;          // narrowest place for one character
-export const WALKWAY = 18;       // free floor between the wall and the first row
-export const PERSON = { w: 8, h: 13 };
-// Inside a place: where the character's head, the desk top and the desk front begin.
+export const CELL = 40;          // narrowest seat
+export const SIGN = 10;          // height of a team's name sign
+export const WALKWAY = 18;       // free floor between the wall and the first team
+export const PAPER = { w: 24, h: 10 };
+// Inside a seat: where the character's head, the desk top and the desk front begin.
 export const HEAD = 9, DESK_TOP = 19, DESK_FRONT = 29;
 
 const SKIN = ["#f0c8a0", "#c68b59", "#8d5524", "#ffdbac", "#e0ac69", "#a1665e"];
@@ -20,11 +21,11 @@ function hash(text) {
   return Math.abs(h);
 }
 
-/** How a bot looks. Always the same for the same bot, on every page. */
-export function looksOf(profile) {
-  const h = hash(profile);
+/** How a bot looks. All workers of a bot look alike; `team` gives the first eight teams different shirts. */
+export function looksOf(name, team = hash(name)) {
+  const h = hash(name);
   return {
-    skin: SKIN[h % 6], shirt: SHIRT[(h >> 3) % 8], hair: HAIR[(h >> 6) % 6],
+    skin: SKIN[h % 6], shirt: SHIRT[team % 8], hair: HAIR[(h >> 6) % 6],
     glasses: h % 4 === 0, tall: h % 5 === 0, side: h % 3 === 0,
   };
 }
@@ -45,6 +46,11 @@ export function drawRoom(ctx, room) {
     rect(ctx, x + 1, y + 1, 14, 9, "#3b5a8f");
     rect(ctx, x + 3, y + 3, 4, 1, "#7fa8d8");
     rect(ctx, x + 8, y + 1, 1, 9, "#151022");
+  }
+  for (const area of Object.values(room.areas)) {
+    const x = room.x0 + area.column * room.cell + 1, w = area.across * room.cell - 2;
+    rect(ctx, x, area.y, w, area.h - 2, area.color);
+    rect(ctx, x + 1, area.y + 1, w - 2, area.h - 4, "#332a45");
   }
   const { x, y } = room.door;
   rect(ctx, x, y, 12, 17, "#54381f");
@@ -70,7 +76,7 @@ export function drawDesk(ctx, x, y, activity, tick) {
   rect(ctx, x + 1, y + DESK_FRONT + 2, 2, 2, "#3c2814");
   rect(ctx, x + DESK - 3, y + DESK_FRONT + 2, 2, 2, "#3c2814");
   rect(ctx, x + 21, y + 11, 8, 8, "#191524");
-  rect(ctx, x + 24, y + 19, 2, 2, "#4a4a5a");
+  rect(ctx, x + 26, y + 19, 2, 2, "#4a4a5a");
   if (activity) rect(ctx, x + 22, y + 12, 6, 5, (SCREENS[activity] ?? (() => "#2f6b4a"))(tick));
 }
 
@@ -97,7 +103,7 @@ export function drawPerson(ctx, look, x, y, pose = {}) {
 
 /** A helper rises from behind the desk: `out` goes from 0 (hidden) to 1. */
 export function drawHelper(ctx, look, x, deskTop, out, bob) {
-  const height = Math.round(8 * out);
+  const height = Math.round(7 * out);
   if (!height) return;
   ctx.save();
   ctx.beginPath();

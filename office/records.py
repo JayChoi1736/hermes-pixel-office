@@ -36,24 +36,31 @@ ACTIVITY = {
 }
 ACTIVITY_PREFIX = (("web_", "research"), ("browser", "research"), ("kanban_", "card"), ("mcp__github__", "github"))
 TOOL_RUNNING = re.compile(r"(?:tool running|executing tool|sequential tool running \(\d+s\)|"
-                          r"executing \d+ tools concurrently): ([\w-]+)")
+                          r"executing \d+ tools concurrently|concurrent tools running \(\d+s, \d+ remaining): ([\w-]+)")
 
-SECRET = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
-    r"|\b(?:gh[pousr]_|github[_]pat[_]|glpat-|sk-|pk_live_|sk_live_|xox[abeprs]-|hf_)[\w-]{8,}"
+MASK = "••••••"
+KEY = re.compile(       # shapes that are a key wherever they appear
+    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)"
+    r"|\b(?:gh[pousr]_|github[_]pat[_]|glpat-|sk-|[prs]k_(?:live|test)_|whsec_|xox[a-z]-|xapp-|hf_|npm_|GOCSPX-|shp[a-z]{2}_"
+    r"|dop_v1_|ya29\.|ATATT|SG\.|AGE-SECRET-KEY-)[\w.=-]{8,}"
     r"|\b(?:AKIA|ASIA)[0-9A-Z]{12,}|\bAIza[\w-]{20,}"
-    r"|\beyJ[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?"
+    r"|(?<![\w-])eyJ[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?"
+    r"|\b[\w-]{23,28}\.[\w-]{6,7}\.[\w-]{27,}|\b\d{8,10}:[\w-]{30,}"
+    r"|(?<=hooks\.slack\.com/services/)[\w/]+|(?<=/api/webhooks/)[\w/-]+"
     r"|\b(?:0x)?[0-9a-fA-F]{64,}\b"
     r"|(?<!\w)(?=\w*[a-z])(?=\w*[A-Z])(?=\w*\d)\w{32,}"
     r"|(?<![\w+/])[A-Za-z0-9+/]{40,}={1,2}", re.S)
-NAMED_SECRET = re.compile(r"(?i)((?:password|passwd|secret|token|api[ _-]?key|authorization|bearer)\b[\"']?\s*[:=]\s*"
-                          r"[\"']?(?:bearer\s+)?|\bbearer\s+)[^\s\"',;]{6,}")
-MASK = "••••••"
+NAMED = re.compile(     # whatever follows a word that announces a secret
+    r"(?i)((?:password|passwd|passphrase|pwd|secret|token|credential|(?:api|access|private)[ _-]?key|authorization|비밀번호|암호)"
+    r"[\w-]{0,30}[\"']?\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?|\bbearer\s+|--[\w-]{0,30}(?:password|token|secret|key)\s+)"
+    r"(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|[^\s\"';]{5,}[^\s\"',;])")
+LOGIN = re.compile(r"(://[^\s/:@]{0,99}:)[^\s/@]{1,200}(?=@)")       # https://name:password@host
 
 
 def clean(text, limit):
     """Card text for display: anything that looks like a key is masked, then the text is cut to `limit`."""
-    text = NAMED_SECRET.sub(rf"\1{MASK}", SECRET.sub(MASK, text or "")).strip()
+    text = (text or "")[:limit + 4000]      # no page shows more, and a very long comment must not cost seconds
+    text = LOGIN.sub(rf"\1{MASK}", NAMED.sub(rf"\1{MASK}", KEY.sub(MASK, text))).strip()
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
 
 
@@ -140,7 +147,7 @@ class Records:
             if not isinstance(info, dict) or info.get("archived"):
                 continue
             mine = self.config.projects.get(slug, {})
-            color = mine.get("color") or info.get("color") or ""
+            color = str(mine.get("color") or info.get("color") or "")
             found[slug] = Board(slug, clean(str(mine.get("name") or info.get("name") or slug), 40),
                                 color if re.fullmatch(r"#[0-9a-fA-F]{6}", color) else "", path)
         return list(found.values())
@@ -182,7 +189,7 @@ class Records:
         cards.sort(key=lambda card: card.pop("order"))
         handoffs.sort(key=lambda item: item["at"])
         return {"now": now, "stages": {stage: sum(card["stage"] == stage for card in cards) for stage in STAGES},
-                "boards": boards, "cards": cards, "bots": self._bots(runs, now), "handoffs": handoffs,
+                "boards": boards, "cards": cards, "jobs": self._jobs(runs, now), "handoffs": handoffs,
                 "cursors": cursors, "questions": questions, "residents": self._residents(), "lead": self.config.lead}
 
     def _residents(self):
@@ -242,8 +249,9 @@ class Records:
         return found
 
     def _handoffs(self, db, board, cursor, now):
-        rows = db.execute(f"SELECT e.id, e.task_id, e.kind, e.payload, e.created_at, r.profile FROM task_events e "
-                          f"LEFT JOIN task_runs r ON r.id = e.run_id WHERE e.id > ? AND e.created_at > ? "
+        rows = db.execute(f"SELECT e.id, e.task_id, e.kind, e.payload, e.created_at, r.profile, t.title FROM task_events e "
+                          f"LEFT JOIN task_runs r ON r.id = e.run_id LEFT JOIN tasks t ON t.id = e.task_id "
+                          f"WHERE e.id > ? AND e.created_at > ? "
                           f"AND e.kind IN ({','.join('?' * len(HANDOFFS))}) ORDER BY e.id",
                           (cursor - HANDOFF_ROWS, now - HANDOFF_SECONDS, *HANDOFFS)).fetchall()
         found = []
@@ -254,7 +262,8 @@ class Records:
             elif row["kind"] == "changes_requested":
                 giver, taker = data.get("reviewer") or giver, data.get("implementer") or ""
             found.append({"board": board.slug, "event": row["id"], "kind": row["kind"], "at": row["created_at"],
-                          "card": f"{board.slug}/{row['task_id']}", "from": str(giver), "to": str(taker)})
+                          "card": f"{board.slug}/{row['task_id']}", "title": clean(row["title"], 200),
+                          "from": str(giver), "to": str(taker)})
         return found
 
     def _questions(self, db, board, tasks):
@@ -290,12 +299,13 @@ class Records:
     def _question_text(self, comment):
         """What the owner has to read. Everything below a '---' line is technical evidence."""
         body = comment["body"][len(self.config.marks.question):]
-        return clean(re.split(r"\n\s*---+\s*(?:\n|$)", body, maxsplit=1)[0], 1500)
+        return clean(re.split(r"(?m)^[ \t]*---+[ \t]*$", body, maxsplit=1)[0], 1500)
 
     # -- who is doing what --------------------------------------------------------------------------------------
 
-    def _bots(self, runs, now):
-        bots, files = [], self.session_files()
+    def _jobs(self, runs, now):
+        """What every bot does right now: one job per card, and one for all its chats together."""
+        jobs, files = [], self.session_files()
         for profile in list(files) + sorted({run["profile"] for run in runs} - set(files)):
             if profile in self.config.hidden_profiles:
                 continue
@@ -304,12 +314,12 @@ class Records:
                 if profile not in files:
                     raise sqlite3.OperationalError("no session database")
                 with read_only(files[profile]) as db:
-                    bots += self._profile_bots(db, profile, mine, now)
+                    jobs += self._profile_jobs(db, profile, mine, now)
             except sqlite3.Error:
-                bots += [self._bot(profile, run["id"], None, now, run) for run in mine]
-        return sorted(bots, key=lambda bot: bot["since"])
+                jobs += [self._job(profile, None, now, run) for run in mine]
+        return sorted(jobs, key=lambda job: job["since"])
 
-    def _profile_bots(self, db, profile, runs, now):
+    def _profile_jobs(self, db, profile, runs, now):
         columns = ("id, source, title, parent_session_id, started_at, ended_at, last_activity_at, "
                    "last_activity_description")
         rows = db.execute(f"SELECT {columns} FROM sessions WHERE ended_at IS NULL "
@@ -327,29 +337,42 @@ class Records:
                 row = parent
             return row
 
-        bots = {}
-        for run in runs:
+        jobs, chats = {}, {}        # session (or run without one) -> job
+        for run in sorted(runs, key=lambda run: not run["session"]):
             row = session(run["session"]) if run["session"] else next(
-                (row for row in rows if row["source"] == "kanban" and run["title"]
+                (row for row in rows if row["source"] == "kanban" and run["title"] and row["id"] not in jobs
                  and (row["title"] or "").startswith(run["title"][:60])), None)
-            bots[row["id"] if row else run["id"]] = self._bot(profile, run["id"], row, now, run)
+            jobs[row["id"] if row else run["id"]] = self._job(profile, row, now, run)
         helpers = [row for row in rows if row["source"] == "subagent"]
         for row in [row for row in rows if row["source"] != "subagent"] + [owner(row) for row in helpers]:
-            if row["id"] not in bots and row["ended_at"] is None and row["source"] not in ("kanban", "subagent"):
-                bots[row["id"]] = self._bot(profile, f"chat:{row['id']}", row, now)
+            if row["id"] not in jobs and row["ended_at"] is None and row["source"] not in ("kanban", "subagent"):
+                chats[row["id"]] = self._job(profile, row, now)
         for row in helpers:
-            boss = bots.get(owner(row)["id"])
-            if boss:
-                boss["helpers"].append({"id": row["id"], "since": row["started_at"],
-                                        "activity": current_activity(row["last_activity_description"])})
-        return list(bots.values())
+            key = owner(row)["id"]
+            job = jobs.get(key) or chats.get(key)
+            if job:
+                job["helpers"].append({"id": row["id"], "since": row["started_at"],
+                                       "activity": current_activity(row["last_activity_description"])})
+        return list(jobs.values()) + self._one_seat(profile, list(chats.values()))
 
-    def _bot(self, profile, bot_id, row, now, run=None):
-        alive = row and row["ended_at"] is None and (row["last_activity_at"] or row["started_at"]) > now - ACTIVE_SECONDS
+    @staticmethod
+    def _one_seat(profile, chats):
+        """All chats of a bot as one job that shows what the liveliest of them does."""
+        if not chats:
+            return []
+        chats.sort(key=lambda chat: -chat["active"])
+        same = len({chat["source"] for chat in chats}) == 1
+        return [{**chats[0], "id": f"chat:{profile}", "source": chats[0]["source"] if same else "other",
+                 "since": min(chat["since"] for chat in chats), "helpers": [h for chat in chats for h in chat["helpers"]],
+                 "chats": [{key: chat[key] for key in ("source", "activity", "since")} for chat in chats]}]
+
+    def _job(self, profile, row, now, run=None):
+        active = (row["last_activity_at"] or row["started_at"]) if row else run["since"]
+        alive = row and row["ended_at"] is None and active > now - ACTIVE_SECONDS
         activity = current_activity(row["last_activity_description"]) if alive else "quiet"
-        return {"id": bot_id, "profile": profile, "name": self.name(profile), "activity": activity, "helpers": [],
-                "since": run["since"] if run else row["started_at"], "card": run["card"] if run else None,
-                "source": "kanban" if run else row["source"], "session": row["id"] if row else ""}
+        return {"id": run["id"] if run else "", "profile": profile, "name": self.name(profile), "activity": activity,
+                "since": run["since"] if run else row["started_at"], "active": active, "card": run["card"] if run else None,
+                "source": "kanban" if run else row["source"], "session": row["id"] if row else "", "helpers": []}
 
     # -- details for the panels ---------------------------------------------------------------------------------
 
@@ -365,10 +388,13 @@ class Records:
             events = db.execute(f"SELECT e.kind, e.payload, e.created_at, r.profile FROM task_events e LEFT JOIN "
                                 f"task_runs r ON r.id = e.run_id WHERE e.task_id=? AND e.kind IN "
                                 f"({','.join('?' * len(TIMELINE))}) ORDER BY e.id", (task_id, *TIMELINE)).fetchall()
-            reason = self._reason(db, task_id, events) if task["status"] in ("blocked", "triage") else ""
+            stuck = task["status"] in ("blocked", "triage")
+            reason = self._reason(db, task_id, events) if stuck else ""
+            newest = next((event["kind"] for event in reversed(events) if event["kind"] in BLOCKS), "")
         ticket = self.ticket_of(task["title"])
         base = self.config.jira_base_url.rstrip("/")
         return {"id": card_id, "title": clean(task["title"], 300), "ticket": ticket, "reason": reason,
+                "gave_up": stuck and not reason and newest == "gave_up",
                 "url": f"{base}/browse/{ticket}" if base and ticket else "",
                 "returned": sum(event["kind"] == "changes_requested" for event in events),
                 "timeline": self._timeline(events)}
@@ -395,9 +421,8 @@ class Records:
                 if note["body"].startswith(mark):
                     return self._first_line(note["body"][len(mark):])
         for event in reversed(events):
-            if event["kind"] in BLOCKS:
-                data = payload_of(event)
-                reason = str(data.get("reason") or data.get("error") or "")
+            if event["kind"] in BLOCKS:     # its "error" is not shown: it can quote the worker's output
+                reason = str(payload_of(event).get("reason") or "")
                 return "" if reason == "initial_status" else self._first_line(reason)
         return ""
 

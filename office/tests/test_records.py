@@ -1,10 +1,11 @@
 import json
 import sqlite3
+import time
 import unittest
 from contextlib import closing
 
 from office.config import ConfigError
-from office.demo import fill
+from office.demo import fill, fill_one_team
 from office.records import MASK, Records, clean, current_activity
 from office.tests import OfficeCase
 
@@ -73,6 +74,13 @@ class Handoffs(OfficeCase):
         self.clock.sleep(3600)
         self.assertEqual(self.state()["handoffs"], [])
 
+    def test_a_card_that_was_archived_at_once_still_has_its_title(self):
+        card = self.demo.card("shop", "[KITE-1] kite", "maker")
+        self.demo.start(card, "maker")
+        self.demo.complete(card)
+        self.demo.set(card, status="archived")
+        self.assertEqual([h["title"] for h in self.state()["handoffs"]], ["[KITE-1] kite"])
+
     def test_a_restarted_run_is_not_a_new_stage(self):
         card = self.demo.card("shop", "kite", "maker")
         for _ in range(3):
@@ -84,13 +92,29 @@ class Handoffs(OfficeCase):
 
 
 class People(OfficeCase):
-    def test_a_bot_with_two_cards_is_there_twice_with_the_right_cards(self):
+    def test_every_card_is_a_job_and_all_chats_together_are_one(self):
+        cards = fill_one_team(self.demo, 7)
+        jobs = [job for job in self.state()["jobs"] if job["profile"] == "scout"]
+        self.assertEqual([job["card"] for job in jobs if job["card"]], cards)
+        [chats] = [job for job in jobs if not job["card"]]
+        self.assertEqual((chats["source"], [chat["source"] for chat in chats["chats"]]), ("other", ["slack", "discord"])
+                         if chats["chats"][0]["source"] == "slack" else ("other", ["discord", "slack"]))
+
+    def test_two_cards_never_share_a_session(self):
+        first, second = (self.demo.card("shop", "Same title", "maker") for _ in range(2))
+        self.demo.start(first, "maker")
+        self.demo.start(second, "maker")
+        self.demo.on_board("shop", ("DELETE FROM task_events WHERE kind='owner_admitted' AND task_id=?", (second.split("/")[1],)))
+        self.demo.end_session(*self.demo.sessions[second])
+        self.assertEqual({job["card"]: bool(job["session"]) for job in self.state()["jobs"]}, {first: True, second: False})
+
+    def test_two_cards_are_two_jobs_with_their_own_activity(self):
         first, second = self.demo.card("shop", "one", "maker"), self.demo.card("default", "two", "maker")
         self.demo.start(first, "maker")
         self.demo.start(second, "maker")
         self.demo.work(first, "read_file")
         self.demo.work(second, "terminal")
-        self.assertEqual({b["card"]: b["activity"] for b in self.state()["bots"]}, {first: "read", second: "run"})
+        self.assertEqual({j["card"]: j["activity"] for j in self.state()["jobs"]}, {first: "read", second: "run"})
 
     def test_helpers_belong_to_the_session_that_started_them(self):
         card = self.demo.card("shop", "one", "maker")
@@ -98,24 +122,24 @@ class People(OfficeCase):
         profile, helper = self.demo.helper(card, "web_search")
         self.demo.on_profile(profile, ("INSERT INTO sessions VALUES ('deep','subagent','',?,?,NULL,?,'tool running: patch')",
                                        (helper, self.clock(), self.clock())))
-        [bot] = self.state()["bots"]
-        self.assertEqual([h["activity"] for h in bot["helpers"]], ["research", "write"])
+        [job] = self.state()["jobs"]
+        self.assertEqual([h["activity"] for h in job["helpers"]], ["research", "write"])
         self.demo.end_session(profile, helper)
-        self.assertEqual([h["id"] for h in self.state()["bots"][0]["helpers"]], ["deep"])
+        self.assertEqual([h["id"] for h in self.state()["jobs"][0]["helpers"]], ["deep"])
 
     def test_a_silent_session_keeps_its_card_and_a_silent_chat_leaves(self):
         card = self.demo.card("shop", "one", "maker")
         self.demo.start(card, "maker")
         self.demo.chat("lead", "discord", "talk")
-        self.assertEqual({b["profile"]: b["source"] for b in self.state()["bots"]}, {"maker": "kanban", "lead": "discord"})
+        self.assertEqual({j["profile"]: j["source"] for j in self.state()["jobs"]}, {"maker": "kanban", "lead": "discord"})
         self.clock.sleep(301)
-        self.assertEqual([(b["card"], b["activity"]) for b in self.state()["bots"]], [(card, "quiet")])
+        self.assertEqual([(j["card"], j["activity"]) for j in self.state()["jobs"]], [(card, "quiet")])
 
     def test_a_missing_session_database_leaves_the_bot_at_its_card(self):
         card = self.demo.card("shop", "one", "maker")
         self.demo.start(card, "maker")
         (self.folder / "home/profiles/maker/state.db").unlink()
-        self.assertEqual([(b["card"], b["activity"]) for b in self.state()["bots"]], [(card, "quiet")])
+        self.assertEqual([(j["card"], j["activity"]) for j in self.state()["jobs"]], [(card, "quiet")])
 
     def test_last_five_activities_without_repeats_or_content(self):
         self.demo.chat("maker", "cli", "talk")
@@ -128,6 +152,7 @@ class People(OfficeCase):
 
     def test_only_the_tool_name_is_taken_from_a_status_line(self):
         for line, activity in (("tool running: terminal", "run"), ("executing 3 tools concurrently: read_file, patch", "read"),
+                               ("concurrent tools running (30s, 2 remaining: terminal, patch)", "run"),
                                ("terminal command running (30s elapsed)", "run"), ("receiving stream response", "think"),
                                ("delegate_task: subagent running terminal (iteration 8)", "delegate"), (None, "think"),
                                ("tool running: mcp__github__get_commit", "github"), ("tool running: something_new", "tool")):
@@ -170,6 +195,13 @@ class Questions(OfficeCase):
         self.demo.event(plain, "blocked", reason="no paint left\nmore")
         self.assertEqual(self.records.card(plain)["reason"], "no paint left")
 
+    def test_the_output_of_a_failed_worker_is_not_a_reason(self):
+        card = self.demo.card("shop", "one", "maker", "blocked")
+        self.demo.event(card, "gave_up", error="last output: cat notes.txt")
+        details = self.records.card(card)
+        self.assertEqual((details["reason"], details["gave_up"]), ("", True))
+        self.assertNotIn("notes", json.dumps(details))
+
 
 class Text(OfficeCase):
     def test_keys_are_masked_everywhere_card_text_is_shown(self):
@@ -184,15 +216,27 @@ class Text(OfficeCase):
         for secret in ("ghp_" + "a1" * 18, "xox" + "b-12345678-abc", "AKIA" + "ABCD1234" * 2, "0x" + "ab" * 32,
                        "eyJ" + "hbGciOiJI.eyJzdWIiOiIx.c2ln", "Ab1" * 12, "-----BEGIN " + "PRIVATE KEY-----\nabc\ndef"):
             self.assertEqual(clean(f"x {secret}", 500), f"x {MASK}", secret)
-        self.assertEqual(clean("password: tulip-garden, then", 99), f"password: {MASK}, then")
+        for before, secret in (("password: ", "tulip-garden"), ("SECRET_KEY=", "ab12" * 10), ("access_key: ", "abcd1234efgh"),
+                               ("pwd=", "tulip-garden"), ("비밀번호: ", "tulip-garden"), ("Authorization: Basic ", "dXNlcjp0dWxpcA=="),
+                               ("mysql --password ", "tulip-garden"), ("password: ", '"tulip garden"'), ("Bearer ", "abcdefgh")):
+            self.assertEqual(clean(f"{before}{secret}, then", 99), f"{before}{MASK}, then", before)
+        self.assertEqual(clean("postgres://cafe:tulip@database/x", 99), f"postgres://cafe:{MASK}@database/x")
         for harmless in ("commit " + "ab" * 20, "https://example.com/Some/Long/Path/With/Words/And/Number/60",
-                         "feature/KITE-12-a-rather-long-Branch-name-for-kites", "secret: 7 of 9"):
+                         "feature/KITE-12-a-rather-long-Branch-name-for-kites", "secret: 7 of 9", "http://localhost:8113/state"):
             self.assertEqual(clean(harmless, 500), harmless)
+
+    def test_a_very_long_text_costs_no_time(self):
+        for piece in ("eyJ-", "eyJaaaaaaaa-", "password", "password ", "token \n", "://a:", "a", "0:", "-", "\n", "Aa1", "--key "):
+            card = self.demo.card("shop", (piece * 100_000)[:100_000], "maker", "blocked")
+            self.demo.comment(card, "[QUESTION] " + (piece * 100_000)[:100_000])
+        start = time.perf_counter()
+        self.state()
+        self.assertLess(time.perf_counter() - start, 2)
 
 
 class Settings(OfficeCase):
     def test_mistakes_are_named(self):
-        for settings, words in (({"colour": 1}, "colour"), ({"port": "8113"}, "port"), ({"language": "xx"}, "language"),
+        for settings, words in (({"colour": 1}, "colour"), ({"profiles": []}, "profiles"), ({"port": "8113"}, "port"), ({"language": "xx"}, "language"),
                                 ({"projects": {"shop": {"color": "red"}}}, "shop"), ({"jira_base_url": "javascript:x"}, "jira"),
                                 ({"lan": {"enabled": True}}, "hosts"), ({"lan": {"hosts": ["https://a"]}}, "hosts"),
                                 ({"ticket_pattern": "("}, "ticket_pattern"), ({"marks": {"hold": ""}}, "marks")):
@@ -202,7 +246,7 @@ class Settings(OfficeCase):
     def test_the_demo_fills_an_office(self):
         fill(self.demo, crowd=True)
         state = self.state()
-        self.assertGreaterEqual(len(state["cards"]), 59)
+        self.assertGreaterEqual(len(state["cards"]), 60)
         self.assertEqual(len(state["questions"]), 1)
 
 
