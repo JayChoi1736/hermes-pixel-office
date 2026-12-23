@@ -60,6 +60,8 @@
   "step.blocked": "막힘",
   "step.completed": "완료",
   "step.created": "카드 생성",
+  "step.depends": "다른 카드를 기다림",
+  "step.reopened": "검증에서 꺼냄",
   "step.returned": "수정 요청으로 돌아옴",
   "step.reviewing": "검증 시작",
   "step.sent": "검증 요청",

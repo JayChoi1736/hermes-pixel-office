@@ -59,7 +59,7 @@ class App:
         elif path in ("/card", "/bot"):
             try:
                 data = (self.records.card(first("id")) if path == "/card"
-                        else {"activities": self.records.activities(first("profile"), first("session"))})
+                        else {"activities": self.records.activities(first("profile"), query.get("session", []))})
             except sqlite3.Error:
                 return 503, "text/plain", b"busy"
         else:

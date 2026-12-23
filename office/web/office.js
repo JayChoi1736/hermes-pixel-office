@@ -116,6 +116,8 @@ function chatName(job) {
 
 const present = (profile) => people.filter((person) => person.profile === profile && !person.leaving);
 const workerOf = (card) => people.find((person) => person.job?.card === card && !person.leaving);
+/** The same, if it is a worker of this bot: a later hand-off may already have given the card to another one. */
+const workerAt = (card, profile) => present(profile).find((person) => person.job?.card === card);
 const restingOf = (profile) => present(profile).find((person) => !person.job && !person.errand);
 
 function leadAtDoor() {
@@ -487,10 +489,15 @@ const paperSpot = (id, stage) => () => {
   return centerOf(paper ?? column.querySelector(".more") ?? column.querySelector("h2"));
 };
 
+/** Where a paper starts when nobody was seen with it: at the first desk of the bot that had it, or on the wall. */
+const startSpot = (profile, stage) => (teams.has(profile) ? deskSpot(profile) : () => columnSpot(stage));
+/** Another hand-off of the same card is waiting, and goes on from where this one ends. */
+const goesOn = (card) => travelling.get(card) > 1;
+
 const PLAYS = {
-  async review_requested({ card, to }, color, giver) {
-    const taker = workerOf(card) ?? restingOf(to), known = teams.has(to), seat = taker?.seat;
-    let at = () => columnSpot("development");
+  async review_requested({ card, from, to }, color, giver) {
+    const taker = workerAt(card, to) ?? restingOf(to), known = teams.has(to), seat = taker?.seat;
+    let at = startSpot(from, "development");
     if (giver) {
       await walk(giver, [...wayOut(giver), ...(known ? wayBeside(to, seat) : wayBelow("review"))], { paper: color });
       at = handSpot(giver);
@@ -499,24 +506,25 @@ const PLAYS = {
       await fly(at, deskSpot(to, seat), color);
       at = deskSpot(to, seat);
     }
-    if (!taker || workerOf(card) !== taker) await fly(at, paperSpot(card, "review"), color);
+    if ((!taker || workerOf(card) !== taker) && !goesOn(card)) await fly(at, paperSpot(card, "review"), color);
   },
 
   async changes_requested({ card, from }, color, giver, taker) {
     const known = teams.has(from), seat = giver?.sits;
-    if (!taker) return fly(known ? deskSpot(from, seat) : () => columnSpot("review"), paperSpot(card, "waiting"), color);
+    if (!taker) return fly(giver ? deskSpot(from, seat) : startSpot(from, "review"), paperSpot(card, "waiting"), color);
     await walk(taker, [...wayOut(taker), ...(known ? wayBeside(from, seat) : wayBelow("review"))]);
     const home = taker.seat;
     await walk(taker, [...wayOut(taker), ...(home === undefined ? wayBeside(taker.profile) : waySeat(taker.profile, home))],
       { paper: color, sad: true });
     if (home !== undefined) Object.assign(taker, { place: "desk", sits: home });
-    if (workerOf(card) !== taker || home === undefined) await fly(handSpot(taker), paperSpot(card, "waiting"), color);
+    if ((workerOf(card) !== taker || home === undefined) && !goesOn(card))
+      await fly(handSpot(taker), paperSpot(card, "waiting"), color);
   },
 
-  async completed({ card }, color, giver) {
+  async completed({ card, from }, color, giver) {
     if (giver) await walk(giver, [...wayOut(giver), ...wayBelow("done")], { paper: color });
     const goal = paperSpot(card, "done");
-    await fly(giver ? handSpot(giver) : () => columnSpot("review"), goal, color);
+    await fly(giver ? handSpot(giver) : startSpot(from, "review"), goal, color);
     if (!still.matches) bursts.add(new art.Confetti(goal().x + 3, goal().y));
   },
 };
@@ -532,7 +540,7 @@ function play(event, giver) {
   // Everybody is chosen here, once: the jobs may change while the paper is on its way.
   let taker;
   if (event.kind === "changes_requested" && teams.has(event.to))
-    taker = workerOf(event.card) ?? restingOf(event.to) ?? join(event.to, undefined, { errand: event.card });
+    taker = workerAt(event.card, event.to) ?? restingOf(event.to) ?? join(event.to, undefined, { errand: event.card });
   const [from, to] = [event.from, event.to].map((profile) => teams.get(profile)?.name ?? profile);
   playing++;
   travelling.set(event.card, (travelling.get(event.card) ?? 0) + 1);
@@ -554,8 +562,9 @@ function apply(next) {
   office = next;
   const fresh = newHandoffs(), free = MAX_PLAYS - playing;
   const chosen = free > 0 ? fresh.slice(-free) : [];
-  // Whoever gives a paper away is found before the new state takes the job off them.
-  const givers = chosen.map((event) => people.find((person) => person.job?.card === event.card));
+  // Whoever gives a paper away is found before the new state takes the job off them. After several hand-offs at once
+  // the giver may be a bot that was never seen with the card. Then the paper flies.
+  const givers = chosen.map(({ card, from }) => people.find((person) => person.job?.card === card && person.profile === from));
   seatPeople(first);
   if (first) {
     const lead = leadAtDoor();
@@ -734,9 +743,11 @@ function link(text, what) {
 
 const cardLink = (id, title) => link(title, { kind: "card", card: id });
 
-async function recentActivities(body, profile, session) {
-  const { activities } = await get(`bot?${new URLSearchParams({ profile, session })}`);
-  section(body, "panel.recent", activities.map(({ activity, at }) => [say(`activity.${activity}`), clock(at)]));
+async function recentActivities(body, profile, sessions = []) {
+  const query = new URLSearchParams([["profile", profile], ...sessions.map((session) => ["session", session])]);
+  const answer = await get(`bot?${query}`).catch(() => null);
+  if (answer) section(body, "panel.recent", answer.activities.map(({ activity, at }) => [say(`activity.${activity}`), clock(at)]));
+  else body.append(make("h3", "", say("panel.recent")), make("p", "", say("panel.busy")));
 }
 
 function helperList(body, { helpers }) {
@@ -764,7 +775,7 @@ const PANELS = {
     if (why) body.append(make("h3", "", say("panel.why")), make("p", "quote", why));
     if (job) {
       helperList(body, job);
-      if (job.session) await recentActivities(body, job.profile, job.session);
+      if (job.session) await recentActivities(body, job.profile, [job.session]);
     }
     section(body, "panel.timeline", details.timeline.map(({ step, who, at }) =>
       [who ? `${say(`step.${step}`)} · ${who}` : say(`step.${step}`), clock(at)]));
@@ -776,7 +787,7 @@ const PANELS = {
     if (!job) return PANELS.team(body, { profile });
     section(body, "", job.chats.map((chat) => [`${chatName({ source: chat.source })} · ${activityOf(chat)}`, duration(chat.since)]));
     helperList(body, job);
-    await recentActivities(body, profile, job.session);
+    await recentActivities(body, profile, job.chats.map((chat) => chat.session));
     return `${teams.get(profile).name} · ${chatName(job)}`;
   },
 
@@ -788,7 +799,7 @@ const PANELS = {
         `${activityOf(job)} · ${duration(job.since)}`]));
     else {
       facts(body, [["panel.doing", activityOf()]]);
-      await recentActivities(body, profile, "");
+      await recentActivities(body, profile);
     }
     return teams.get(profile).name;
   },

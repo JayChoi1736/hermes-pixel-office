@@ -90,6 +90,12 @@ class Handoffs(OfficeCase):
         self.assertEqual([(s["step"], s["who"]) for s in self.records.card(card)["timeline"]],
                          [("created", ""), ("started", "Pip"), ("sent", "Pip"), ("reviewing", "Moss")])
 
+    def test_going_back_to_the_waiting_column_is_a_stage_change(self):
+        card = self.demo.card("shop", "kite", "maker")
+        self.demo.event(card, "dependency_wait", reason="parent_not_done")
+        self.demo.event(card, "review_reopened", status="ready")
+        self.assertEqual([s["step"] for s in self.records.card(card)["timeline"]], ["created", "depends", "reopened"])
+
 
 class People(OfficeCase):
     def test_every_card_is_a_job_and_all_chats_together_are_one(self):
@@ -147,11 +153,20 @@ class People(OfficeCase):
         for tool in ("web_search", "read_file", "patch", "terminal", "terminal", "terminal", "vision_analyze"):
             self.clock.sleep(1)
             self.demo.tool("maker", "talk", tool)
-        found = self.records.activities("maker", "")
+        found = self.records.activities("maker", [])
         self.assertEqual([(a["activity"], a["at"] - start) for a in found],
                          [("look", 7), ("run", 6), ("run", 5), ("run", 4), ("write", 3)])
         self.assertNotIn("never shown", json.dumps(found))
-        self.assertEqual(self.records.activities("../maker", ""), [])
+        self.assertEqual(self.records.activities("../maker", []), [])
+
+    def test_the_activities_of_all_chats_of_a_bot_are_one_list(self):
+        for source, tool in (("discord", "read_file"), ("slack", "terminal"), ("cli", "patch"), ("discord", "web_search")):
+            self.clock.sleep(1)
+            self.demo.chat("lead", source, f"{source}-{tool}")
+            self.demo.tool("lead", f"{source}-{tool}", tool)
+        [job] = self.state()["jobs"]
+        found = self.records.activities("lead", [chat["session"] for chat in job["chats"]][:3])
+        self.assertEqual([a["activity"] for a in found], ["research", "write", "run"])
 
     def test_only_the_tool_name_is_taken_from_a_status_line(self):
         for line, activity in (("tool running: terminal", "run"), ("executing 3 tools concurrently: read_file, patch", "read"),
@@ -210,12 +225,29 @@ class Questions(OfficeCase):
         self.assertEqual(shown(question, "[ON HOLD] next week"), ("", "next week"))
         self.assertEqual(shown(question, "[DECIDED] blue", "[BLOCKED] shop closed"), ("", "shop closed"))
 
-    def test_a_hold_that_has_ended_is_not_a_reason(self):
-        card = self.ask("[QUESTION] a?", "[ON HOLD] next week")
-        self.clock.sleep(1)
-        self.demo.event(card, "blocked", reason="again")
+    def test_a_block_that_came_later_replaces_what_was_said_before(self):
+        def shown(card, kind, **payload):
+            self.clock.sleep(1)
+            self.demo.event(card, kind, **payload)
+            details = self.records.card(card)
+            return details["question"], details["reason"], details["gave_up"]
+
+        held = self.ask("[QUESTION] a?", "[ON HOLD] next week")
+        self.assertEqual(shown(held, "blocked", reason="again"), ("a?", "again", False))
+        for before, question in (("[BLOCKED] old", ""), ("[QUESTION] old?", "old?"), ("[ON HOLD] old", "")):
+            card = self.ask(before)
+            self.assertEqual(shown(card, "unblocked"), (question, "", False))
+            self.assertEqual(shown(card, "blocked", reason="new\nmore"), (question, "new", False))
+            self.demo.event(card, "unblocked")
+            self.assertEqual(shown(card, "gave_up", error="last output"), (question, "", True))
+        self.demo.comment(card, "[BLOCKED] after all")
+        self.assertEqual(self.records.card(card)["reason"], "after all")
+
+    def test_a_long_question_and_a_long_reason_are_not_cut(self):
+        long = "Sew a long tail " * 200 + "at last"
+        card = self.ask(f"[QUESTION] {long}", f"[BLOCKED] {long}\nmore")
         details = self.records.card(card)
-        self.assertEqual((details["question"], details["reason"]), ("a?", ""))
+        self.assertEqual([details["question"], details["reason"], *self.texts()], [long] * 3)
 
     def test_the_output_of_a_failed_worker_is_not_a_reason(self):
         card = self.demo.card("shop", "one", "maker", "blocked")

@@ -60,6 +60,8 @@
   "step.blocked": "Blocked",
   "step.completed": "Done",
   "step.created": "Card created",
+  "step.depends": "Waits for another card",
+  "step.reopened": "Taken out of review",
   "step.returned": "Returned with changes",
   "step.reviewing": "Review started",
   "step.sent": "Sent to review",
