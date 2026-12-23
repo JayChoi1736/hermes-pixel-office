@@ -13,7 +13,6 @@ import sqlite3
 import sys
 import threading
 import time
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -107,7 +106,12 @@ class LocalHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.known_host():
             return self.refuse(403, "unknown host")
-        url = urlsplit(self.path)
+        if self.headers.get("Content-Length", "0") != "0" or "Transfer-Encoding" in self.headers:
+            return self.refuse(400, "a GET has no body")
+        try:
+            url = urlsplit(self.path)
+        except ValueError:
+            return self.refuse(400, "bad address")
         self.get(url.path, parse_qs(url.query))
 
     def get(self, path, query):
@@ -123,11 +127,9 @@ class LocalHandler(BaseHTTPRequestHandler):
 
 class LanHandler(LocalHandler):
     def logged_in(self):
-        try:
-            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)
-        except CookieError:
-            return False
-        return bool(cookie) and self.server.sessions.valid(cookie.value)
+        cookies = [part.strip().partition("=") for part in self.headers.get("Cookie", "").split(";")]
+        token = next((value for name, _, value in cookies if name == COOKIE), "")
+        return bool(token) and self.server.sessions.valid(token, self.server.password.edition())
 
     def get(self, path, query):
         if path == "/login":
@@ -150,7 +152,7 @@ class LanHandler(LocalHandler):
         self.reply(status, "text/html", page.encode(), headers, self.server.login_policy)
 
     def do_POST(self):
-        if not self.known_host() or urlsplit(self.path).path != "/login":
+        if not self.known_host() or self.path != "/login":
             return self.not_allowed()
         if self.headers.get("Origin") not in (None, f"https://{self.headers['Host'].lower()}"):
             return self.refuse(403, "foreign form")
@@ -162,11 +164,12 @@ class LanHandler(LocalHandler):
             return self.refuse(413, "form too large")
         form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
         password, text = form.get("password", [""])[0], self.server.app.text
-        accepted, wait = self.server.attempts.try_login(
-            self.client_address[0], lambda: self.server.password.matches(password))
-        if accepted:
-            cookie = f"{COOKIE}={self.server.sessions.create()}; Path=/; Max-Age={lan.SESSION_SECONDS}; Secure; HttpOnly; SameSite=Strict"
-            return self.go("/", [("Set-Cookie", cookie)])
+        edition, wait = self.server.attempts.try_login(
+            self.client_address[0], lambda: self.server.password.check(password))
+        if edition:
+            token = self.server.sessions.create(edition)
+            rules = f"Path=/; Max-Age={lan.SESSION_SECONDS}; Secure; HttpOnly; SameSite=Strict"
+            return self.go("/", [("Set-Cookie", f"{COOKIE}={token}; {rules}")])
         if wait > 0:
             seconds = str(int(wait) + 1)
             return self.login_page(429, text["login.wait"].replace("{seconds}", seconds), [("Retry-After", seconds)])
@@ -205,6 +208,7 @@ class LanServer(OfficeServer):
         self.password = lan.Password(config.folder)
         self.password.require()
         self.sessions, self.attempts = lan.Sessions(config.folder), lan.Attempts()
+        self.connections = lan.Connections()
         self.certificate = lan.Certificate(config.folder, config.lan.hosts)
         self.new_certificate = self.certificate.ensure()
         self.tls = self.certificate.context()
@@ -216,7 +220,13 @@ class LanServer(OfficeServer):
         super().__init__(app, ("0.0.0.0", config.lan.port if port is None else port), LanHandler, config.lan.hosts)
 
     def verify_request(self, request, client_address):
-        return lan.is_private_client(client_address[0])
+        return lan.is_private_client(client_address[0]) and self.connections.enter(client_address[0])
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.leave(client_address[0])
 
     def finish_request(self, request, client_address):
         # The handshake runs in the connection's own thread, so that a silent client holds up nobody else.

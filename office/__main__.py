@@ -19,7 +19,6 @@ def set_password(config):
     if first != getpass.getpass("Again: "):
         raise lan.LanError("The two entries differ. Nothing was changed.")
     lan.Password(config.folder).store(first)
-    lan.Sessions(config.folder).forget_all()
     print("Password saved. Every device has to log in again.")
 
 

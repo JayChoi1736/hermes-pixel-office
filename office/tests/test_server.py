@@ -6,6 +6,7 @@ import socket
 import ssl
 import stat
 import threading
+import time
 import unittest
 from urllib.parse import urlencode
 
@@ -63,6 +64,8 @@ class LocalPage(ServerCase):
         for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"):
             self.assertEqual(self.ask(method, "/state", b"x").status, 405, method)
         self.assertEqual(self.ask("BREW", "/state").status, 501)
+        self.assertEqual(self.ask("GET", "/state", b"GET /state HTTP/1.1").status, 400)
+        self.assertEqual(self.ask("GET", "http://[").status, 400)
 
     def test_unknown_things_are_not_found(self):
         for path in ("/login", "/config.json", "/../config.json", "/%2e%2e/config.py", "/card?id=shop/none", "/card?id=../x/y"):
@@ -109,6 +112,7 @@ class LanPage(ServerCase):
             self.assertIn(part, cookie)
         mine = {"Cookie": cookie.split(";")[0]}
         self.assertEqual(self.ask("GET", "/state", **mine).status, 200)
+        self.assertEqual(self.ask("GET", "/state", Cookie=f"other[1]=a b; {mine['Cookie']}").status, 200)
         self.assertEqual(self.ask("GET", "/login", **mine).headers["Location"], "/")
         self.start()        # a restart does not log anyone out
         self.assertEqual(self.ask("GET", "/state", **mine).status, 200)
@@ -118,9 +122,11 @@ class LanPage(ServerCase):
 
     def test_a_new_password_logs_everyone_out(self):
         mine = {"Cookie": self.login(PASSWORD).headers["Set-Cookie"].split(";")[0]}
+        old = self.server.password.edition()
         lan.Password(self.folder).store("another long password")
-        lan.Sessions(self.folder).forget_all()
         self.assertEqual(self.ask("GET", "/state", **mine).status, 401)
+        late = self.server.sessions.create(old)     # a login that was checked just before the change
+        self.assertEqual(self.ask("GET", "/state", Cookie=f"{COOKIE}={late}").status, 401)
         self.assertEqual(self.login(PASSWORD).status, 403)
         self.assertEqual(self.login("another long password").status, 303)
 
@@ -137,6 +143,28 @@ class LanPage(ServerCase):
         self.assertEqual(self.login(PASSWORD, Origin=f"https://localhost:{self.server.server_port}").status, 303)
         self.assertEqual(self.login(PASSWORD, host=f"office.example.com:{self.server.server_port}").status, 403)
         self.assertEqual(self.login("x" * 5000).status, 413)
+
+    def test_damaged_files_keep_the_door_closed(self):
+        mine = {"Cookie": self.login(PASSWORD).headers["Set-Cookie"].split(";")[0]}
+        for damage in ("", "[]", "{}", '{"sessions": [1]}', '{"salt": 5, "hash": null}', '{"salt": "zz"}'):
+            (self.folder / "lan-sessions.json").write_text(damage)
+            self.assertEqual(self.ask("GET", "/state", **mine).status, 401, damage)
+        for damage in ("", "[]", '{"salt": 5, "hash": null}', '{"salt": "zz"}'):
+            (self.folder / "lan-password.json").write_text(damage)
+            self.server.attempts = lan.Attempts()
+            self.assertEqual(self.login(PASSWORD).status, 403, damage)
+
+    def test_one_device_cannot_use_up_all_connections(self):
+        idle = [socket.create_connection(("127.0.0.1", self.server.server_port), timeout=5) for _ in range(lan.CLIENT_CONNECTIONS)]
+        with self.assertRaises((ssl.SSLError, ConnectionError)):
+            self.ask("GET", "/login")
+        for connection in idle:
+            connection.close()
+        for _ in range(100):
+            if not self.server.connections.open:
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.ask("GET", "/login").status, 200)
 
     def test_plain_http_gets_no_answer(self):
         with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=5) as plain:
@@ -196,11 +224,10 @@ class LanRules(OfficeCase):
         clock = Clock()
         attempts = lan.Attempts(clock)
         for number in range(lan.ALL_TRIES):
-            self.assertFalse(attempts.try_login(f"client {number}", lambda: False)[0])
-        accepted, wait = attempts.try_login("somebody new", lambda: True)
-        self.assertEqual((accepted, wait), (False, 60))
+            self.assertFalse(attempts.try_login(f"client {number}", lambda: "")[0])
+        self.assertEqual(attempts.try_login("somebody new", lambda: "yes"), ("", 60))
         clock.sleep(60)
-        self.assertEqual(attempts.try_login("somebody new", lambda: True), (True, 0))
+        self.assertEqual(attempts.try_login("somebody new", lambda: "yes"), ("yes", 0))
 
 
 class Page(unittest.TestCase):
@@ -212,8 +239,10 @@ class Page(unittest.TestCase):
             for key, text in table.items():
                 self.assertEqual(set(re.findall(r"\{\w+\}", text)), set(re.findall(r"\{\w+\}", english[key])), f"{name} {key}")
         script = (HERE / "web/office.js").read_text(encoding="utf-8")
-        used = set(re.findall(r"""["'`]((?:header|panel|card|bot|stage|source|step|log|activity)\.\w+)["'`]""", script))
+        used = set(re.findall(r"""["'`]((?:header|panel|card|team|stage|source|step|log|activity)\.\w+)["'`]""", script))
         self.assertLessEqual(used, set(english))
+        unused = {key for key in english if key not in used and not re.match(r"(stage|source|step|log|activity|login)\.", key)}
+        self.assertEqual(unused, set())
 
     def test_card_text_never_becomes_markup(self):
         script = (HERE / "web/office.js").read_text(encoding="utf-8")

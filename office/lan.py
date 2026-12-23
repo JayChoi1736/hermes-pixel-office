@@ -16,12 +16,14 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 MIN_PASSWORD = 10
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_SESSIONS = 50
 CLIENT_TRIES, ALL_TRIES, WAIT_SECONDS = 5, 20, 60
+CLIENT_CONNECTIONS, ALL_CONNECTIONS = 16, 64
 CERTIFICATE_DAYS = 800      # phones refuse certificates that are valid for more than 825 days
 SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}
 
@@ -40,6 +42,15 @@ def is_private_client(address):
     except ValueError:
         return False
     return any(ip in network for network in PRIVATE_NETWORKS)
+
+
+def read_json(path: Path):
+    """The object in a file, or an empty one when the file is missing or damaged."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def write_private(path: Path, text):
@@ -73,13 +84,18 @@ class Password:
         found = self._hash(password, salt, SCRYPT)
         write_private(self.path, json.dumps({**SCRYPT, "salt": salt.hex(), "hash": found.hex()}))
 
-    def matches(self, password):
+    def edition(self):
+        """Changes with every new password. Sessions remember it, so a new password ends them all."""
+        return str(read_json(self.path).get("salt", ""))
+
+    def check(self, password):
+        """The edition of the password that was matched, or an empty text."""
+        saved = read_json(self.path)
         try:
-            saved = json.loads(self.path.read_text(encoding="utf-8"))
             found = self._hash(password, bytes.fromhex(saved["salt"]), saved)
-            return hmac.compare_digest(found, bytes.fromhex(saved["hash"]))
-        except (OSError, ValueError, KeyError):
-            return False
+            return saved["salt"] if hmac.compare_digest(found, bytes.fromhex(saved["hash"])) else ""
+        except (ValueError, KeyError, TypeError):
+            return ""
 
     @staticmethod
     def _need_scrypt():
@@ -97,32 +113,32 @@ class Sessions:
 
     def __init__(self, folder: Path, clock=time.time):
         self.path, self.clock, self.lock = folder / "lan-sessions.json", clock, threading.Lock()
+        if self.path.is_file():
+            self.path.chmod(0o600)
 
-    def _load(self):
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            return {key: until for key, until in data.items() if until > self.clock()}
-        except (OSError, ValueError, AttributeError, TypeError):
+    def _load(self, edition):
+        """Cookie hash -> end time, for the sessions of this edition of the password."""
+        saved = read_json(self.path)
+        sessions = saved.get("sessions") if edition and saved.get("edition") == edition else None
+        if not isinstance(sessions, dict):
             return {}
+        return {key: until for key, until in sessions.items() if isinstance(until, (int, float)) and until > self.clock()}
 
     @staticmethod
     def _key(token):
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
-    def create(self):
+    def create(self, edition):
         token = secrets.token_urlsafe(32)
         with self.lock:
-            kept = sorted(self._load().items(), key=lambda item: item[1])[-(MAX_SESSIONS - 1):]
-            write_private(self.path, json.dumps({**dict(kept), self._key(token): self.clock() + SESSION_SECONDS}))
+            kept = sorted(self._load(edition).items(), key=lambda item: item[1])[-(MAX_SESSIONS - 1):]
+            sessions = {**dict(kept), self._key(token): self.clock() + SESSION_SECONDS}
+            write_private(self.path, json.dumps({"edition": edition, "sessions": sessions}))
         return token
 
-    def valid(self, token):
+    def valid(self, token, edition):
         key = self._key(token)
-        return any([hmac.compare_digest(key, known) for known in self._load()])
-
-    def forget_all(self):
-        with self.lock:
-            write_private(self.path, "{}")
+        return any([hmac.compare_digest(key, known) for known in self._load(edition)])
 
 
 class Attempts:
@@ -133,17 +149,18 @@ class Attempts:
         self.wrong = {}         # client -> times of its latest wrong tries
 
     def try_login(self, client, check):
-        """(accepted, seconds to wait). `check` runs only when this client may try now, one at a time."""
+        """(what `check` returned, seconds to wait). It runs only when this client may try now, one at a time."""
         with self.lock:
             now = self.clock()
             wait = self._wait(client, now)
             if wait > 0:
-                return False, wait
-            if check():
+                return "", wait
+            accepted = check()
+            if accepted:
                 self.wrong.pop(client, None)
-                return True, 0
+                return accepted, 0
             self.wrong.setdefault(client, []).append(now)
-            return False, self._wait(client, now)
+            return "", self._wait(client, now)
 
     def _wait(self, client, now):
         # A client's tries count until it has been quiet for the waiting time.
@@ -153,6 +170,26 @@ class Attempts:
             return mine[-1] + WAIT_SECONDS - now
         recent = sorted(at for times in self.wrong.values() for at in times if now - at < WAIT_SECONDS)
         return recent[-ALL_TRIES] + WAIT_SECONDS - now if len(recent) >= ALL_TRIES else 0
+
+
+class Connections:
+    """Counts open connections, so that one device cannot use up what the whole office needs."""
+
+    def __init__(self):
+        self.lock, self.open = threading.Lock(), Counter()
+
+    def enter(self, client):
+        with self.lock:
+            if self.open[client] >= CLIENT_CONNECTIONS or sum(self.open.values()) >= ALL_CONNECTIONS:
+                return False
+            self.open[client] += 1
+            return True
+
+    def leave(self, client):
+        with self.lock:
+            self.open[client] -= 1
+            if self.open[client] <= 0:
+                del self.open[client]
 
 
 class Certificate:
@@ -170,7 +207,7 @@ class Certificate:
         settings = ("[req]\nprompt=no\ndistinguished_name=who\nx509_extensions=web\n[who]\nCN=Pixel Office\n[web]\n"
                     "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
                     f"extendedKeyUsage=serverAuth\nsubjectAltName={names}\n")
-        with tempfile.TemporaryDirectory(dir=self.cert.parent) as folder:      # mode 700, same disk
+        with tempfile.TemporaryDirectory(dir=self.cert.parent, prefix="lan-") as folder:       # mode 700, same disk
             config, cert, key = (Path(folder) / name for name in ("openssl.cnf", "cert.pem", "key.pem"))
             config.write_text(settings, encoding="ascii")
             self._openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", str(CERTIFICATE_DAYS),
