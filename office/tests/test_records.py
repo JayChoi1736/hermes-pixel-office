@@ -141,12 +141,15 @@ class People(OfficeCase):
         (self.folder / "home/profiles/maker/state.db").unlink()
         self.assertEqual([(j["card"], j["activity"]) for j in self.state()["jobs"]], [(card, "quiet")])
 
-    def test_last_five_activities_without_repeats_or_content(self):
+    def test_last_five_activities_count_every_use_and_show_no_content(self):
         self.demo.chat("maker", "cli", "talk")
-        for tool in ("web_search", "read_file", "patch", "terminal", "terminal", "vision_analyze", "delegate_task"):
+        start = self.clock()
+        for tool in ("web_search", "read_file", "patch", "terminal", "terminal", "terminal", "vision_analyze"):
+            self.clock.sleep(1)
             self.demo.tool("maker", "talk", tool)
         found = self.records.activities("maker", "")
-        self.assertEqual([a["activity"] for a in found], ["delegate", "look", "run", "write", "read"])
+        self.assertEqual([(a["activity"], a["at"] - start) for a in found],
+                         [("look", 7), ("run", 6), ("run", 5), ("run", 4), ("write", 3)])
         self.assertNotIn("never shown", json.dumps(found))
         self.assertEqual(self.records.activities("../maker", ""), [])
 
@@ -195,6 +198,25 @@ class Questions(OfficeCase):
         self.demo.event(plain, "blocked", reason="no paint left\nmore")
         self.assertEqual(self.records.card(plain)["reason"], "no paint left")
 
+    def test_a_card_shows_its_open_question_and_a_newer_reason(self):
+        def shown(*comments):
+            details = self.records.card(self.ask(*comments))
+            return details["question"], details["reason"]
+
+        question = "[QUESTION] Which dye?\n---\nlog lines"
+        self.assertEqual(shown(question, "[BLOCKED] sold out", "[BLOCKED] shop closed\nmore", "a remark"),
+                         ("Which dye?", "shop closed"))
+        self.assertEqual(shown("[BLOCKED] shop closed", question), ("Which dye?", ""))
+        self.assertEqual(shown(question, "[ON HOLD] next week"), ("", "next week"))
+        self.assertEqual(shown(question, "[DECIDED] blue", "[BLOCKED] shop closed"), ("", "shop closed"))
+
+    def test_a_hold_that_has_ended_is_not_a_reason(self):
+        card = self.ask("[QUESTION] a?", "[ON HOLD] next week")
+        self.clock.sleep(1)
+        self.demo.event(card, "blocked", reason="again")
+        details = self.records.card(card)
+        self.assertEqual((details["question"], details["reason"]), ("a?", ""))
+
     def test_the_output_of_a_failed_worker_is_not_a_reason(self):
         card = self.demo.card("shop", "one", "maker", "blocked")
         self.demo.event(card, "gave_up", error="last output: cat notes.txt")
@@ -204,6 +226,17 @@ class Questions(OfficeCase):
 
 
 class Text(OfficeCase):
+    def test_a_long_title_is_masked_but_not_cut(self):
+        key = "sk-" + "demo" * 6
+        card = self.demo.card("shop", f"{'Sew a long tail ' * 40}{key} at last", "maker")
+        self.demo.start(card, "maker")
+        self.demo.request_review(card, "checker")
+        self.demo.block(card, "[QUESTION] How long?")
+        title = f"{'Sew a long tail ' * 40}{MASK} at last"
+        state = self.state()
+        self.assertEqual([state["cards"][0]["title"], state["handoffs"][0]["title"], state["questions"][0]["title"],
+                          self.records.card(card)["title"]], [title] * 4)
+
     def test_keys_are_masked_everywhere_card_text_is_shown(self):
         key = "sk-" + "demo" * 6
         card = self.demo.card("shop", f"use {key}", "maker")
