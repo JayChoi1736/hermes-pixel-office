@@ -7,6 +7,15 @@ approval requests flag you visually, live in your browser or in VS Code.
 
 Hermes' answer to "Pixel Agents" for Claude Code.
 
+> **This is a fork** of [teknium1/hermes-pixel-office](https://github.com/teknium1/hermes-pixel-office), which made the
+> office, the plugin, and everything below this box. The fork adds the [task board office](office/README.md): your
+> Kanban cards are papers that the bots carry to each other, and a click shows what is going on. It runs without the
+> plugin, in the folder `office/`.
+>
+> ![The task board office with invented data](office/screenshot.png)
+>
+> [Try it with invented data](office/README.md#try-it-with-invented-data)
+
 ![office](screenshot.png)
 
 Companion VS Code extension: [hermes-pixel-office-vscode](https://github.com/teknium1/hermes-pixel-office-vscode)
