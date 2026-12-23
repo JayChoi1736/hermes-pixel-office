@@ -1,0 +1,426 @@
+"""Reads Hermes boards and session databases, always read-only, and turns them into what the page shows.
+
+Nothing here writes, and nothing here returns command text, tool arguments, tool output or file contents: from a
+session only the tool's name leaves this module, translated into one of a few activities.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import Config
+
+DONE_SECONDS = 24 * 3600       # how long a finished card stays on the wall
+ACTIVE_SECONDS = 300           # a session without a sign of life for this long is not shown as working
+HANDOFF_SECONDS = 900          # how far back a page that was in the background can catch up
+HANDOFF_ROWS = 3000            # and at most this many event rows per board, so that the read stays short
+
+WAITING = ("blocked", "ready", "todo", "scheduled", "triage")   # also the order on the wall
+STAGES = ("waiting", "development", "review", "done")
+HANDOFFS = ("review_requested", "changes_requested", "completed")
+BLOCKS = ("blocked", "block_loop_detected", "gave_up")
+TIMELINE = {"created": "created", "claimed": "started", "review_requested": "sent", "changes_requested": "returned",
+            "unblocked": "unblocked", "completed": "completed", **dict.fromkeys(BLOCKS, "blocked")}
+
+ACTIVITY = {
+    "read_file": "read", "search_files": "read", "skill_view": "read", "skills_list": "read", "session_search": "read",
+    "write_file": "write", "patch": "write", "skill_manage": "write",
+    "terminal": "run", "execute_code": "run", "process": "run", "process_manage": "run",
+    "delegate_task": "delegate", "vision_analyze": "look", "todo": "plan", "todo_list": "plan",
+    "send_message": "message",
+}
+ACTIVITY_PREFIX = (("web_", "research"), ("browser", "research"), ("kanban_", "card"), ("mcp__github__", "github"))
+TOOL_RUNNING = re.compile(r"(?:tool running|executing tool|sequential tool running \(\d+s\)|"
+                          r"executing \d+ tools concurrently): ([\w-]+)")
+
+SECRET = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
+    r"|\b(?:gh[pousr]_|github[_]pat[_]|glpat-|sk-|pk_live_|sk_live_|xox[abeprs]-|hf_)[\w-]{8,}"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{12,}|\bAIza[\w-]{20,}"
+    r"|\beyJ[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?"
+    r"|\b(?:0x)?[0-9a-fA-F]{64,}\b"
+    r"|(?<!\w)(?=\w*[a-z])(?=\w*[A-Z])(?=\w*\d)\w{32,}"
+    r"|(?<![\w+/])[A-Za-z0-9+/]{40,}={1,2}", re.S)
+NAMED_SECRET = re.compile(r"(?i)((?:password|passwd|secret|token|api[ _-]?key|authorization|bearer)\b[\"']?\s*[:=]\s*"
+                          r"[\"']?(?:bearer\s+)?|\bbearer\s+)[^\s\"',;]{6,}")
+MASK = "••••••"
+
+
+def clean(text, limit):
+    """Card text for display: anything that looks like a key is masked, then the text is cut to `limit`."""
+    text = NAMED_SECRET.sub(rf"\1{MASK}", SECRET.sub(MASK, text or "")).strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def activity_of(tool):
+    if not tool:
+        return "think"
+    return ACTIVITY.get(tool) or next((name for prefix, name in ACTIVITY_PREFIX if tool.startswith(prefix)), "tool")
+
+
+def current_activity(description):
+    """The activity behind Hermes' own status line of a session. Only the tool name is looked at."""
+    description = description or ""
+    if description.startswith("delegate_task"):
+        return "delegate"
+    if description.startswith("terminal command running"):
+        return "run"
+    found = TOOL_RUNNING.match(description)
+    return activity_of(found.group(1) if found else "")
+
+
+def payload_of(row):
+    try:
+        data = json.loads(row["payload"] or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+@contextmanager
+def read_only(path: Path):
+    """A read-only connection with one consistent view of the file.
+
+    A WAL database without its -wal file was closed cleanly and is complete. Opened with mode=ro alone, SQLite would
+    either fail or create that file, so such a database is read as it is (immutable=1).
+    """
+    db = None
+    try:
+        with open(path, "rb") as file:
+            wal = file.read(20)[18:] == b"\2\2"
+        closed = "&immutable=1" if wal and not Path(f"{path}-wal").exists() else ""
+        db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro{closed}", uri=True, timeout=0.2, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        yield db
+    except OSError as error:
+        raise sqlite3.OperationalError(str(error)) from None
+    finally:
+        if db:
+            db.close()
+
+
+@dataclass(frozen=True)
+class Board:
+    slug: str
+    name: str
+    color: str
+    path: Path
+
+
+class Records:
+    def __init__(self, config: Config, clock=time.time):
+        self.config, self.clock = config, clock
+        self.ticket = re.compile(config.ticket_pattern)
+
+    # -- where things are ---------------------------------------------------------------------------------------
+
+    def boards(self):
+        """Every board that is not archived. The default board's cards live in <hermes home>/kanban.db."""
+        found = {}
+        folders = sorted(p for p in self.config.boards_dir.glob("[!_.]*") if p.is_dir())
+        files = [(folder.name, folder / "kanban.db", folder / "board.json") for folder in folders]
+        main = self.config.hermes_home / "kanban.db"
+        files.insert(0, ("default", main, self.config.boards_dir / "default" / "board.json"))
+        for slug, path, about in files:
+            try:
+                if slug in found or not path.stat().st_size:
+                    continue
+            except OSError:
+                continue
+            try:
+                info = json.loads(about.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            if not isinstance(info, dict) or info.get("archived"):
+                continue
+            mine = self.config.projects.get(slug, {})
+            color = mine.get("color") or info.get("color") or ""
+            found[slug] = Board(slug, clean(str(mine.get("name") or info.get("name") or slug), 40),
+                                color if re.fullmatch(r"#[0-9a-fA-F]{6}", color) else "", path)
+        return list(found.values())
+
+    def session_files(self):
+        """Profile name -> state.db, the main Hermes profile included as "default"."""
+        home = self.config.hermes_home
+        files = {"default": home / "state.db"}
+        files.update((path.parent.name, path) for path in sorted(home.glob("profiles/*/state.db")))
+        return {name: path for name, path in files.items() if name not in self.config.hidden_profiles and path.is_file()}
+
+    def name(self, profile):
+        return self.config.profiles.get(profile) or profile or ""
+
+    def ticket_of(self, title):
+        found = self.ticket.search(title or "")
+        return found.group(1) if found else ""
+
+    # -- the whole office ---------------------------------------------------------------------------------------
+
+    def state(self):
+        now = self.clock()
+        boards, cards, runs, handoffs, questions, cursors = [], [], [], [], [], {}
+        for board in self.boards():
+            entry = {"slug": board.slug, "name": board.name, "color": board.color, "ok": True}
+            boards.append(entry)
+            try:
+                with read_only(board.path) as db:
+                    part = self._board(db, board, now)
+            except sqlite3.Error:
+                entry["ok"] = False     # a busy or broken board looks empty until the next poll
+                continue
+            entry["statuses"] = part["statuses"]
+            cursors[board.slug] = part["cursor"]
+            cards += part["cards"]
+            runs += part["runs"]
+            handoffs += part["handoffs"]
+            questions += part["questions"]
+        cards.sort(key=lambda card: card.pop("order"))
+        handoffs.sort(key=lambda item: item["at"])
+        return {"now": now, "stages": {stage: sum(card["stage"] == stage for card in cards) for stage in STAGES},
+                "boards": boards, "cards": cards, "bots": self._bots(runs, now), "handoffs": handoffs,
+                "cursors": cursors, "questions": questions, "residents": self._residents(), "lead": self.config.lead}
+
+    def _residents(self):
+        names = dict(self.config.profiles)
+        if self.config.lead:
+            names.setdefault(self.config.lead, self.config.lead)
+        return [{"profile": profile, "name": name} for profile, name in names.items()]
+
+    def _board(self, db, board, now):
+        cards, runs, statuses = [], [], {}
+        rows = db.execute("SELECT id, title, status, assignee, priority, created_at, started_at, completed_at, "
+                          "current_run_id FROM tasks WHERE status != 'archived' AND (status != 'done' OR completed_at > ?)",
+                          (now - DONE_SECONDS,)).fetchall()
+        for row in rows:
+            statuses[row["status"]] = statuses.get(row["status"], 0) + 1
+            card_id, run = f"{board.slug}/{row['id']}", None
+            if row["status"] == "running":
+                run = self._run(db, row, card_id)
+                runs.append(run)
+            stage = self._stage(row["status"], run)
+            who = run["profile"] if run else row["assignee"] or ""
+            cards.append({"id": card_id, "board": board.slug, "title": clean(row["title"], 200),
+                          "ticket": self.ticket_of(row["title"]), "stage": stage, "blocked": row["status"] == "blocked",
+                          "profile": who, "who": self.name(who), "order": self._order(row)})
+        cursor = db.execute("SELECT coalesce(max(id), 0) FROM task_events").fetchone()[0]
+        return {"cards": cards, "runs": runs, "statuses": statuses, "cursor": cursor,
+                "handoffs": self._handoffs(db, board, cursor, now),
+                "questions": self._questions(db, board, [r for r in rows if r["status"] in ("triage", "blocked")])}
+
+    @staticmethod
+    def _stage(status, run):
+        if status == "running":     # a reviewer's run on a card is still review work
+            return "review" if run["reviewing"] else "development"
+        return status if status in ("review", "done") else "waiting"
+
+    @staticmethod
+    def _order(row):
+        if row["status"] == "done":
+            return (0, 0, -(row["completed_at"] or 0))
+        rank = WAITING.index(row["status"]) if row["status"] in WAITING else 0
+        return (rank, -(row["priority"] or 0), row["created_at"] or 0)
+
+    @staticmethod
+    def _run(db, task, card_id):
+        run_id = task["current_run_id"]
+        run = db.execute("SELECT profile, started_at FROM task_runs WHERE id=?", (run_id,)).fetchone()
+        found = {"id": f"run:{card_id}:{run_id}", "card": card_id, "title": task["title"] or "", "reviewing": False,
+                 "profile": (run and run["profile"]) or task["assignee"] or "", "session": "",
+                 "since": (run and run["started_at"]) or task["started_at"] or task["created_at"]}
+        for event in db.execute("SELECT kind, payload FROM task_events WHERE run_id=? AND kind IN "
+                                "('claimed','owner_admitted') ORDER BY id", (run_id,)):
+            data = payload_of(event)
+            if event["kind"] == "claimed":
+                found["reviewing"] = data.get("source_status") == "review"
+            else:
+                found["session"] = str(data.get("session_id") or "")
+        return found
+
+    def _handoffs(self, db, board, cursor, now):
+        rows = db.execute(f"SELECT e.id, e.task_id, e.kind, e.payload, e.created_at, r.profile FROM task_events e "
+                          f"LEFT JOIN task_runs r ON r.id = e.run_id WHERE e.id > ? AND e.created_at > ? "
+                          f"AND e.kind IN ({','.join('?' * len(HANDOFFS))}) ORDER BY e.id",
+                          (cursor - HANDOFF_ROWS, now - HANDOFF_SECONDS, *HANDOFFS)).fetchall()
+        found = []
+        for row in rows:
+            data, giver, taker = payload_of(row), row["profile"] or "", ""
+            if row["kind"] == "review_requested":
+                giver, taker = data.get("implementer") or giver, data.get("reviewer") or ""
+            elif row["kind"] == "changes_requested":
+                giver, taker = data.get("reviewer") or giver, data.get("implementer") or ""
+            found.append({"board": board.slug, "event": row["id"], "kind": row["kind"], "at": row["created_at"],
+                          "card": f"{board.slug}/{row['task_id']}", "from": str(giver), "to": str(taker)})
+        return found
+
+    def _questions(self, db, board, tasks):
+        found = []
+        for task in tasks:
+            comments = db.execute("SELECT id, body, created_at FROM task_comments WHERE task_id=? ORDER BY id DESC",
+                                  (task["id"],)).fetchall()
+            question = self._open_question(db, task["id"], comments)
+            if question:
+                found.append({"card": f"{board.slug}/{task['id']}", "title": clean(task["title"], 200),
+                              "text": self._question_text(question), "at": question["created_at"]})
+        return sorted(found, key=lambda item: item["at"])
+
+    def _open_question(self, db, task_id, comments):
+        """The newest question, unless a later comment decided it or put the card on hold."""
+        marks = self.config.marks
+        for position, comment in enumerate(comments):       # newest first
+            if comment["body"].startswith(marks.question):
+                later = comments[:position]
+                break
+        else:
+            return None
+        if any(note["body"].startswith(marks.decision) for note in later):
+            return None
+        hold = next((note for note in later if note["body"].startswith(marks.hold)), None)
+        if hold is None:
+            return comment
+        # A hold counts until the card is blocked again.
+        blocked = db.execute(f"SELECT 1 FROM task_events WHERE task_id=? AND created_at > ? AND kind IN "
+                             f"({','.join('?' * len(BLOCKS))}) LIMIT 1", (task_id, hold["created_at"], *BLOCKS)).fetchone()
+        return comment if blocked else None
+
+    def _question_text(self, comment):
+        """What the owner has to read. Everything below a '---' line is technical evidence."""
+        body = comment["body"][len(self.config.marks.question):]
+        return clean(re.split(r"\n\s*---+\s*(?:\n|$)", body, maxsplit=1)[0], 1500)
+
+    # -- who is doing what --------------------------------------------------------------------------------------
+
+    def _bots(self, runs, now):
+        bots, files = [], self.session_files()
+        for profile in list(files) + sorted({run["profile"] for run in runs} - set(files)):
+            if profile in self.config.hidden_profiles:
+                continue
+            mine = [run for run in runs if run["profile"] == profile]
+            try:
+                if profile not in files:
+                    raise sqlite3.OperationalError("no session database")
+                with read_only(files[profile]) as db:
+                    bots += self._profile_bots(db, profile, mine, now)
+            except sqlite3.Error:
+                bots += [self._bot(profile, run["id"], None, now, run) for run in mine]
+        return sorted(bots, key=lambda bot: bot["since"])
+
+    def _profile_bots(self, db, profile, runs, now):
+        columns = ("id, source, title, parent_session_id, started_at, ended_at, last_activity_at, "
+                   "last_activity_description")
+        rows = db.execute(f"SELECT {columns} FROM sessions WHERE ended_at IS NULL "
+                          "AND coalesce(last_activity_at, started_at) > ?", (now - ACTIVE_SECONDS,)).fetchall()
+        active = {row["id"]: row for row in rows}
+
+        def session(key):
+            return active.get(key) or db.execute(f"SELECT {columns} FROM sessions WHERE id=?", (key,)).fetchone()
+
+        def owner(row):         # a helper may have helpers of its own; they all belong to the first session
+            for _ in range(8):
+                parent = session(row["parent_session_id"]) if row["parent_session_id"] else None
+                if parent is None or row["source"] != "subagent":
+                    break
+                row = parent
+            return row
+
+        bots = {}
+        for run in runs:
+            row = session(run["session"]) if run["session"] else next(
+                (row for row in rows if row["source"] == "kanban" and run["title"]
+                 and (row["title"] or "").startswith(run["title"][:60])), None)
+            bots[row["id"] if row else run["id"]] = self._bot(profile, run["id"], row, now, run)
+        helpers = [row for row in rows if row["source"] == "subagent"]
+        for row in [row for row in rows if row["source"] != "subagent"] + [owner(row) for row in helpers]:
+            if row["id"] not in bots and row["ended_at"] is None and row["source"] not in ("kanban", "subagent"):
+                bots[row["id"]] = self._bot(profile, f"chat:{row['id']}", row, now)
+        for row in helpers:
+            boss = bots.get(owner(row)["id"])
+            if boss:
+                boss["helpers"].append({"id": row["id"], "since": row["started_at"],
+                                        "activity": current_activity(row["last_activity_description"])})
+        return list(bots.values())
+
+    def _bot(self, profile, bot_id, row, now, run=None):
+        alive = row and row["ended_at"] is None and (row["last_activity_at"] or row["started_at"]) > now - ACTIVE_SECONDS
+        activity = current_activity(row["last_activity_description"]) if alive else "quiet"
+        return {"id": bot_id, "profile": profile, "name": self.name(profile), "activity": activity, "helpers": [],
+                "since": run["since"] if run else row["started_at"], "card": run["card"] if run else None,
+                "source": "kanban" if run else row["source"], "session": row["id"] if row else ""}
+
+    # -- details for the panels ---------------------------------------------------------------------------------
+
+    def card(self, card_id):
+        slug, _, task_id = card_id.partition("/")
+        board = next((board for board in self.boards() if board.slug == slug), None)
+        if board is None:
+            return None
+        with read_only(board.path) as db:
+            task = db.execute("SELECT id, title, status, assignee, created_at FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if task is None:
+                return None
+            events = db.execute(f"SELECT e.kind, e.payload, e.created_at, r.profile FROM task_events e LEFT JOIN "
+                                f"task_runs r ON r.id = e.run_id WHERE e.task_id=? AND e.kind IN "
+                                f"({','.join('?' * len(TIMELINE))}) ORDER BY e.id", (task_id, *TIMELINE)).fetchall()
+            reason = self._reason(db, task_id, events) if task["status"] in ("blocked", "triage") else ""
+        ticket = self.ticket_of(task["title"])
+        base = self.config.jira_base_url.rstrip("/")
+        return {"id": card_id, "title": clean(task["title"], 300), "ticket": ticket, "reason": reason,
+                "url": f"{base}/browse/{ticket}" if base and ticket else "",
+                "returned": sum(event["kind"] == "changes_requested" for event in events),
+                "timeline": self._timeline(events)}
+
+    def _timeline(self, events):
+        steps = []
+        for event in events:
+            data, step, who = payload_of(event), TIMELINE[event["kind"]], event["profile"] or ""
+            if step == "started" and data.get("source_status") == "review":
+                step = "reviewing"
+            elif step == "sent":
+                who = data.get("implementer") or who
+            elif step == "returned":
+                who = data.get("reviewer") or who
+            # A crashed or rate-limited run is started again; that is not a new stage.
+            if not steps or (steps[-1]["step"], steps[-1]["who"]) != (step, self.name(str(who))):
+                steps.append({"step": step, "who": self.name(str(who)), "at": event["created_at"]})
+        return steps[-40:]
+
+    def _reason(self, db, task_id, events):
+        marks = self.config.marks
+        for note in db.execute("SELECT body FROM task_comments WHERE task_id=? ORDER BY id DESC", (task_id,)):
+            for mark in (marks.reason, marks.question, marks.hold):
+                if note["body"].startswith(mark):
+                    return self._first_line(note["body"][len(mark):])
+        for event in reversed(events):
+            if event["kind"] in BLOCKS:
+                data = payload_of(event)
+                reason = str(data.get("reason") or data.get("error") or "")
+                return "" if reason == "initial_status" else self._first_line(reason)
+        return ""
+
+    @staticmethod
+    def _first_line(text):
+        # Masked before it is cut, so that a key that spans lines cannot lose the part that gives it away.
+        return next((line.strip() for line in clean(text, 4000).splitlines() if line.strip()), "")[:400]
+
+    def activities(self, profile, session):
+        """The last five activities of a session, or of the profile's latest session. Repeats count once."""
+        path = self.session_files().get(profile)
+        if path is None:
+            return []
+        with read_only(path) as db:
+            if not session:
+                latest = db.execute("SELECT id FROM sessions WHERE source != 'subagent' "
+                                    "ORDER BY coalesce(last_activity_at, started_at) DESC LIMIT 1").fetchone()
+                session = latest["id"] if latest else ""
+            rows = db.execute("SELECT tool_name, timestamp FROM messages WHERE session_id=? AND role='tool' "
+                              "ORDER BY id DESC LIMIT 80", (session,)).fetchall()
+        found = []
+        for row in rows:
+            activity = activity_of(row["tool_name"] or "unknown")
+            if not found or found[-1]["activity"] != activity:
+                found.append({"activity": activity, "at": row["timestamp"]})
+        return found[:5]
