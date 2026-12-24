@@ -7,6 +7,7 @@
 /** The two trains in art pixels. `mid` is above the station, `pole` is from there to the flag, and `side` to its end. */
 export const FULL = { w: 30, h: 18, mid: 12, pole: 13, side: 21 }, SMALL = { w: 16, h: 16, mid: 6, pole: 7, side: 14 };
 export const LABEL = 128;           // width of the text below a station on the wide map
+export const BACK = 5;              // how far a returned train rolls back, in art pixels
 const RAIL = 4;                     // width of a track in art pixels
 
 /** The full map for a window: from left to right, as large as it fits, or on a narrow one from top to bottom. */
@@ -22,7 +23,7 @@ const mean = (numbers) => numbers.reduce((sum, number) => sum + number, 0) / num
 
 /** All stops in their order. A line that is too long for its trains goes on below, back and forth. */
 export function strip(stops, width, v) {
-  const count = stops.length, room = (train) => width - 2 * train.side * v, step = (train) => (train.w + 1) * v;
+  const count = stops.length, room = (train) => width - 2 * train.side * v, step = (train) => (train.w + BACK + 1) * v;
   const train = room(FULL) >= (count - 1) * step(FULL) ? FULL : SMALL;
   const rows = Math.ceil(count / Math.max(1, Math.floor(room(train) / step(train)) + 1)), across = Math.ceil(count / rows);
   const gap = across > 1 ? room(train) / (across - 1) : 0, rowH = (train.h + 8) * v, spots = new Map(), links = [];

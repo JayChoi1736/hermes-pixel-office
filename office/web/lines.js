@@ -1,7 +1,7 @@
 // Runs as railway lines: the strip in the office, the full map, and the trains that move on both.
 import { $, button, clock, make, say, setText, shortTitle, sync } from "./page.js";
 import { drawFlag, drawSignal, drawTracks, drawTrain } from "./rail.js";
-import { along, LABEL, mapFor, shortOf, SMALL, strip, wayBetween } from "./route.js";
+import { along, BACK, LABEL, mapFor, shortOf, SMALL, strip, wayBetween } from "./route.js";
 import { Confetti } from "./scene.js";
 
 const MOST_LINES = 3;               // in the office; the rest is behind "+N"
@@ -168,16 +168,17 @@ class Track {
   }
 
   move(tick) {
-    const list = trainsOf(this.run), { v, train } = this.layout;
+    const { v, train } = this.layout, list = trainsOf(this.run);
+    list.forEach((item) => Object.assign(item, this.positionOf(item)));
     sync(this.trains, list, ({ key }) => key, () => make("canvas"), (canvas, item) => {
       const { station } = item, className = `${item.train ? "train" : "signal"}${item.stuck ? " stuck" : ""}`;
       if (canvas.className !== className) canvas.className = className;
       if (canvas.width !== train.w || canvas.height !== train.h) Object.assign(canvas, { width: train.w, height: train.h, drawn: "" });
       canvas.dataset.card = station.id;
       canvas.title = sentence(shortTitle(station.title), stateText(station));
-      const { x, y, left, opacity = 1 } = this.positionOf(item), start = left ? x - (train.w - train.mid) * v : x - train.mid * v;
+      const { x, y, left } = item, start = left ? x - (train.w - train.mid) * v : x - train.mid * v;
       canvas.style.transform = `translate(${start}px, ${y - (train.h + 3) * v}px)${left ? " scaleX(-1)" : ""}`;
-      canvas.style.opacity = opacity;
+      canvas.style.opacity = this.opacityOf(item, list);
       const works = !item.stuck && item.key !== FLAG && this.run.status === "running" && !still.matches;
       const pose = { color: this.color, look: hooks.lookOf(station.profile), smoke: works ? tick >> 2 : undefined };
       const drawn = JSON.stringify([className, pose]);
@@ -191,11 +192,24 @@ class Track {
   }
 
   positionOf({ key, at }) {
-    const spot = this.layout.spots.get(at), ride = [...rides].find((item) => item.run === this.run.id && item.train === key);
+    const spot = this.layout.spots.get(at), ride = this.rideOf(key);
     if (!ride) return spot;
-    if (ride.kind === "back") return shortOf(this.layout, at, Math.sin(ride.age * Math.PI) * 5 * this.layout.v);
-    const place = along(wayBetween(this.layout, ride.from, ride.to), ride.age * ride.age * (3 - 2 * ride.age));
-    return { ...place, opacity: ride.kind === "leave" ? Math.max(0, 1 - ride.age / LEAVES_UNTIL) : 1 };
+    if (ride.kind === "back") return shortOf(this.layout, at, Math.sin(ride.age * Math.PI) * BACK * this.layout.v);
+    return along(wayBetween(this.layout, ride.from, ride.to), ride.age * ride.age * (3 - 2 * ride.age));
+  }
+
+  /** A train that goes on is out of sight while it passes another one, because they share one track. */
+  opacityOf(item, list) {
+    const ride = this.rideOf(item.key), { v, train } = this.layout;
+    const goesOn = ({ key }) => ["go", "finish", "leave"].includes(this.rideOf(key)?.kind);
+    if (!goesOn(item)) return 1;
+    const others = list.filter((other, index) => other !== item && (index < list.indexOf(item) || !goesOn(other)));
+    const apart = others.map(({ x, y }) => Math.max(Math.abs(x - item.x) / train.w, Math.abs(y - item.y) / train.h) / v);
+    return Math.max(0, Math.min(1, 5 * (Math.min(...apart) - 1), ride.kind === "leave" ? 1 - ride.age / LEAVES_UNTIL : 1));
+  }
+
+  rideOf(key) {
+    return [...rides].find((ride) => ride.run === this.run.id && ride.train === key);
   }
 
   celebrate() {
