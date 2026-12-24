@@ -48,7 +48,10 @@ function stopsOf({ stations, final }) {
   return [...stations, { id: FLAG, depth: Math.max(...stations.map(({ depth }) => depth)) + 1, after: ends }];
 }
 
-/** What the line in the office names: a card that is stuck, else one in progress, else the next one. */
+/**
+ * What the line in the office names: a card that is stuck, else one in progress, else the next one. Nothing, if all cards
+ * are done and the state file names a final check that is not one of them.
+ */
 function currentOf(run) {
   const moving = run.stations.filter(({ train }) => train);
   const found = STUCK.map((state) => run.stations.find((station) => station.state === state)).find(Boolean) ?? moving[0];
@@ -78,13 +81,17 @@ export function follow(next, now, played, spare, unread) {
   const kept = runs.filter(({ board }) => unread.has(board));
   runs = kept.length || isCelebrating(next, old) ? inOldOrder([...next, ...kept], [...old.keys()]) : next;
   lastLook = now;
-  for (const ride of rides) if (![ride.from, ride.to].every((id) => hasStop(ride.run, id))) rides.delete(ride);
-  if (!recent || still.matches) return;
-  for (const run of runs) if (old.has(run.id) && isShown(run)) spare -= startRides(old.get(run.id), run, played, spare);
+  if (recent && !still.matches)
+    for (const run of runs) if (old.has(run.id) && isShown(run)) spare -= startRides(old.get(run.id), run, played, spare);
+  for (const ride of rides) if (!canGoOn(ride)) rides.delete(ride);
 }
 
-const hasStop = (runId, id) =>
-  runs.some((run) => run.id === runId && (id === FLAG || run.stations.some((station) => station.id === id)));
+/** Both stops are still there, and no signal is red: the train of a card that is stuck stands at its station. */
+function canGoOn(ride) {
+  const run = runs.find(({ id }) => id === ride.run);
+  const [from, to] = [ride.from, ride.to].map((stop) => run?.stations.find(({ id }) => id === stop));
+  return Boolean(from) && (ride.to === FLAG ? run.finished > 0 : Boolean(to) && !STUCK.includes(to.state));
+}
 
 /** A finished run goes to the end of the list, or behind the "+N". Not before everybody has seen it reach the flag. */
 function isCelebrating(next, old) {
@@ -296,21 +303,19 @@ function createLine() {
 
 function updateLine(line, run, layout, h, narrow) {
   if (!tracks.has(run.id)) tracks.set(run.id, new Track(line.querySelector(".track")));
-  const [name, count, , title, state] = line.children, { card, more } = currentOf(run);
-  const words = run.finished ? [say("run.finished"), clock(run.finished)]
-    : [shortTitle(card.title), card.state === "waiting" ? say("run.next") : stateText(card)];
-  const also = more && !run.finished ? say("run.also", { n: more }) : "";
+  const [name, count, , title, state] = line.children, { card, more } = run.finished ? {} : currentOf(run);
+  const words = card ? [shortTitle(card.title), card.state === "waiting" ? say("run.next") : stateText(card)]
+    : run.finished ? [say("run.finished"), clock(run.finished)] : [say("run.check"), say("run.missing")];
+  const also = more ? say("run.also", { n: more }) : "", returned = card ? returnedText(card) : "";
   line.style.height = `${h}px`;
   line.style.setProperty("--paper", hooks.colorOf(run.board));
   line.classList.toggle("halted", ["stalled", "stopped"].includes(run.status));
   setText(name, run.title);
   setText(count, summaryOf(run));
   setText(title, words[0]);
-  title.title = run.finished ? "" : shortTitle(card.title);
-  state.className = `state ${run.finished ? "done" : card.state}`;
-  [words[1], !run.finished && card.returned ? `↩${card.returned}` : "", narrow ? "" : also]
-    .forEach((text, index) => setText(state.children[index], text));
-  const returned = run.finished ? "" : returnedText(card);
+  title.title = card ? words[0] : "";
+  state.className = `state ${card?.state ?? (run.finished ? "done" : "waiting")}`;
+  [words[1], returned && `↩${card.returned}`, narrow ? "" : also].forEach((text, index) => setText(state.children[index], text));
   line.setAttribute("aria-label", say("run.open", { name: sentence(run.title, summaryOf(run), ...words, returned, also) }));
   tracks.get(run.id).show(run, layout, () => make("i"), (stop, station, { x, y }) => {
     Object.assign(stop.style, { left: `${x}px`, top: `${y}px` });
@@ -339,8 +344,10 @@ function headline(run) {
   const reached = new Set(run.stations.filter(isReached).map(({ id }) => id));
   const next = waits.filter(({ after }) => after.every((id) => reached.has(id))).length;
   const parts = [["development"], ["review"], STUCK].map((states) => [states.at(-1), countOf(run, ...states)]);
-  return [summaryOf(run), ...parts.filter(([, count]) => count).map(([state, count]) => `${say(`stop.${state}`)} ${count}`),
-    ...(run.finished ? [say("run.finished")] : next ? [say("run.start", { n: next })] : [])].join(" · ");
+  const end = run.finished ? say("run.finished") : next ? say("run.start", { n: next })
+    : currentOf(run).card ? "" : `${say("run.check")}: ${say("run.missing")}`;
+  return [summaryOf(run), ...parts.filter(([, count]) => count).map(([state, count]) => `${say(`stop.${state}`)} ${count}`), end]
+    .filter(Boolean).join(" · ");
 }
 
 function createStation() {

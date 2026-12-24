@@ -87,7 +87,8 @@ a run there is no strip.
 - A train has the colour of its board, and the bot that has the card drives it. When the card is done, the train goes on
   to the next card that starts.
 - When review returns a card, its train rolls back a little and the number after "↩" goes up.
-- A red signal stands at a card that is blocked or has an open question. Select the signal to read the reason.
+- A red signal stands at a card that is blocked or has an open question, and its train stands at the station. Select the
+  signal to read the reason.
 - When the last card is done, the train reaches the flag.
 
 Select a line to open its map. Cards that can run in parallel have tracks beside each other, and the tracks join where a
@@ -111,8 +112,9 @@ Every field is optional:
 | `verify_id` | Id of the final check, which ends the run when it is done. Cards that wait for it are not part of the line. |
 | `gate_id` | Id of a card that only holds the run back. It gets no station. |
 
-Without `verify_id`, the final check is the card that all others lead to, if there is one. While a file is half written,
-the office uses its last complete version.
+Without `verify_id`, the final check is the card that all others lead to, if there is one. If `verify_id` names a card that
+is not on the line, the run stays open until `status` is `completed`. When all its cards are done, the line says that the
+final check is not there. While a file is half written, the office uses its last complete version.
 
 ## Open it on a phone
 
@@ -184,7 +186,7 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 python3 -m unittest discover -s office/tests -t .
 ```
 
-One test checks that no station, train, or text overlaps on the lines and maps of many invented runs. It needs Node and is
-skipped without it.
+Two groups of tests need Node and are skipped without it: one checks that no station, train, or text overlaps on the lines
+and maps of many invented runs, and one plays hand-offs to the lines and checks how the trains move.
 
 To see the same idle life twice, add a seed to the address, for example http://127.0.0.1:8113/?seed=7.

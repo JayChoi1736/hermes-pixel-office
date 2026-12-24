@@ -52,13 +52,13 @@ let tick = 0;
 const shown = JSON.parse(readFileSync(0, "utf8")).map(({ state, played }) => {
   lines.follow(state.lines, state.now, new Map(Object.entries(played)), 3, new Set());
   lines.renderStrip(1200, 4);
-  const places = new Map(), rows = document.getElementById("lines").children;
+  const places = new Map(), rows = document.getElementById("lines").children.filter(({ dataset }) => dataset.key !== "more");
   const trainsOf = (row) => row.querySelector(".trains").children;
   for (let step = 0; step <= 10; step++) {
     if (step) lines.frame(0.1, tick++);
-    for (const row of rows) for (const { dataset: { key }, style } of trainsOf(row)) places.set(key, (places.get(key) ?? new Set()).add(style.transform));
+    for (const train of rows.flatMap(trainsOf)) places.set(train, (places.get(train) ?? new Set()).add(train.style.transform));
   }
   return Object.fromEntries(rows.map((row) => [row.dataset.key, { says: row.attributes["aria-label"], trains: Object.fromEntries(
-    trainsOf(row).map(({ dataset: { key }, className }) => [key, { red: className.includes("stuck"), places: places.get(key).size }])) }]));
+    trainsOf(row).map((train) => [train.dataset.key, { red: train.className.includes("stuck"), places: places.get(train).size }])) }]));
 });
 console.log(JSON.stringify(shown));
