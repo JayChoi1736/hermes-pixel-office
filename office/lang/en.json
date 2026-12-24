@@ -15,6 +15,7 @@
   "activity.write": "Writing code",
   "card.blocked": "blocked",
   "card.label": "{title}. {project}. {stage}.",
+  "header.idle": "Idle life",
   "header.loading": "Opening the office",
   "header.offline": "The office server does not answer. Trying again.",
   "header.questions": "Waiting for you: {n}",
@@ -69,5 +70,6 @@
   "step.unblocked": "Unblocked",
   "team.atDoor": "At the door",
   "team.jobs": "{n} jobs",
-  "team.more": "{name}: {n} more jobs"
+  "team.more": "{name}: {n} more jobs",
+  "team.onBreak": "On a break"
 }

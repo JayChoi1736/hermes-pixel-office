@@ -53,11 +53,17 @@ The plugin in the root of this repository also uses port 8113. Set another `port
 - A card that goes to review, comes back, or is finished is carried there once. At most three papers are on their way
   at the same time. The other changes appear at once. Loading the page replays nothing.
 - When a card has an open question for you, the lead bot stands by the door with the number of questions.
+- A bot without work sometimes gets coffee, chats at the water cooler, waters the plant, or takes a nap. New work brings
+  it back to its desk at once. An office cat walks around and likes the keyboards of working bots.
+
+![Two bots chat at the water cooler, and the cat lies down on a keyboard](idle.gif)
+
+None of the idle life comes from a record. The "Idle life" switch at the top turns it off, and your browser remembers it.
 
 Select a worker or a paper to open its card. The card shows its full title, an open question, the first line of a newer
 reason if there is one, and the last five tool uses of its worker. Select a name to list all jobs of that bot. Select
 the lead at the door to read the questions. Tab, Enter, and Esc work too. If your system asks for reduced motion, nobody
-walks.
+walks, no paper flies, and the cat sleeps.
 
 ## Open it on a phone
 
@@ -126,3 +132,5 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 ```bash
 python3 -m unittest discover -s office/tests -t .
 ```
+
+To see the same idle life twice, add a seed to the address, for example http://127.0.0.1:8113/?seed=7.

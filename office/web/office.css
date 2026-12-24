@@ -15,6 +15,9 @@ h1{margin:0;font-size:14px;color:var(--gold)}
 #projects{display:flex;flex-wrap:wrap;gap:2px 12px;margin:0 0 0 auto;padding:0;list-style:none;color:var(--dim)}
 #projects li::before{content:"";display:inline-block;width:10px;height:10px;margin-right:5px;background:var(--paper)}
 #projects .bad{text-decoration:line-through}
+header label{display:flex;align-items:center;gap:6px;color:var(--dim);cursor:pointer}
+#idle{width:16px;height:16px;margin:0;accent-color:var(--gold);cursor:pointer}
+#idle:focus-visible{outline:3px solid #fff;outline-offset:1px}
 #ask{padding:3px 10px;background:#7a1f1c;border:2px solid var(--red);color:#fff;font-weight:bold}
 
 #scene{position:relative;overflow:hidden}
