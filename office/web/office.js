@@ -13,6 +13,8 @@ const BREAKS = {
   plant: { seconds: 8, stands: ["plant"] }, nap: { seconds: 25, stands: [] },
 };
 const CAT_SECONDS = 15;             // how long the cat stays in one place
+const STEP = 12;                    // between two people who stand side by side or walk the same way, in art pixels
+const DOOR_SECONDS = 0.4;           // between two people who come in through the door
 const NEAR = 250;                   // from the wall to a desk, in art pixels; on a phone the others are too far away
 const SOURCES = ["cron", "discord", "slack", "telegram"];
 const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -23,8 +25,9 @@ let office = null;                  // the latest /state
 let room = null;                    // where everything is in this window, in art pixels
 let backdrop = null;                // the empty room, drawn once per layout
 const teams = new Map();            // profile -> {profile, name, look, seats}, in the order of the room
-// {profile, look, job, seat, sits, place, x, y, errand, helpers, leaving}, and for a break: rest = what it is, stand = where,
-// until = when it ends, away = "break" from leaving the desk until the return, or "called" when work waits there
+// {profile, look, job, seat, sits, place, x, y, errand, helpers, leaving}, returnsTo = the seat they carry a returned paper to,
+// and for a break: rest = what it is, stand = where, until = when it ends, away = "break" from leaving the desk until the
+// return, or "called" when work waits there
 const people = [];
 const colors = new Map();           // board -> colour of its papers
 const seen = new Map();             // board -> newest event this page has dealt with
@@ -148,8 +151,15 @@ function join(profile, seat, { atDesk = false, errand = "" } = {}) {
   return person;
 }
 
-function freeSeat(profile) {
-  const taken = new Set(present(profile).map((person) => person.seat));
+/** The first seat that nobody else has, still sits in, or brings a returned paper to. */
+function freeSeat(profile, person) {
+  const taken = new Set();
+  for (const other of people) {
+    if (other.profile !== profile || other === person) continue;
+    if (!other.leaving) taken.add(other.seat);
+    if (other.place === "desk") taken.add(other.sits);
+    taken.add(other.returnsTo);
+  }
   for (let seat = 0; seat < MAX_SEATS; seat++) if (!taken.has(seat)) return seat;
   return undefined;
 }
@@ -174,7 +184,10 @@ function seatPeople(first) {
   for (const team of teams.values()) {
     const mine = present(team.profile), working = mine.some((person) => person.job);
     const idle = mine.filter((person) => !person.job && !person.errand);
-    if (!working) (idle.shift() ?? join(team.profile, 0, { atDesk: first })).seat = 0;
+    if (!working) {
+      const rests = idle.shift() ?? join(team.profile, freeSeat(team.profile), { atDesk: first });
+      rests.seat = freeSeat(team.profile, rests);
+    }
     for (const person of idle) person.leaving = true;
     team.seats = Math.max(team.seats, ...present(team.profile).map((person) => (person.seat ?? 0) + 1));
   }
@@ -246,7 +259,7 @@ function plan(size, width, narrow, most) {
   return {
     size, w, ...floor, wall, door, windows, columns, columnW, columnH, cell, slots: perRow * rows,
     board: { x: left, y: 2, w: boardW, h: boardH }, x0: Math.floor((w - perLine * cell) / 2), walkY: wall + art.BREAK,
-    catY: wall + art.BREAK + 13 - art.CAT.h,
+    catY: wall + art.BREAK + art.PERSON_H - art.CAT.h,
     gate: { x: door.x + 2, y: wall + 1 }, waiting: { x: door.x + 15, y: wall + 1 }, ...furnish(w, wall),
   };
 }
@@ -488,6 +501,17 @@ const gapBeside = (profile, seat, hidden = false) => () => {
 const wayBeside = (profile, seat) => [gapTop(profile, seat), gapBeside(profile, seat)];
 const wayBelow = (stage) => [() => ({ x: columnSpot(stage).x - 4, y: room.walkY })];
 
+/** The same way, unless somebody else stands at its end or is going there. Then it ends beside that, on the free floor. */
+function toOwnSpot(person, way) {
+  const ends = new Map([...moves].map((move) => [move.person, move.way.at(-1)])), end = way.at(-1);
+  const taken = people.filter((other) => other !== person && other.place === "moving").map((other) => ends.get(other)?.() ?? other);
+  const isFree = ({ x, y }) => taken.every((other) => Math.abs(other.x - x) >= STEP || Math.abs(other.y - y) >= art.PERSON_H);
+  if (isFree(end())) return way;
+  const beside = [0, -1, 1, -2, 2, -3, 3, -4, 4].map((steps) => () => ({ x: end().x + steps * STEP, y: room.walkY }));
+  const own = beside.find((spot) => spot().x >= 0 && spot().x + STEP <= room.w && isFree(spot()));
+  return own ? [own] : way;
+}
+
 function waySeat(profile, seat) {
   return [...wayBeside(profile, seat), () => {
     const spot = spotOf(profile, seat);
@@ -525,6 +549,7 @@ function lengthOf(from, way) {
 /** Resolves to true at the end of the way, or to false when somebody stopped it. */
 function walk(person, way, { paper = null, sad = false, hurry = false } = {}) {
   const spot = spotOf(person.profile, person.sits);
+  const wait = person.place === "gate" ? Math.max(0, ...[...moves].map((move) => move.wait + DOOR_SECONDS)) : -Infinity;
   if (person.place === "desk") Object.assign(person, { x: spot.sitX, y: spot.sitY });
   else if (person.place !== "moving") Object.assign(person, standing(person.place, person.stand));
   Object.assign(person, { place: "moving", clip: 0 });
@@ -535,7 +560,8 @@ function walk(person, way, { paper = null, sad = false, hurry = false } = {}) {
   }
   const length = lengthOf(person, way);
   const speed = hurry ? Math.max(90, length) : Math.max(45, length / 5) * (sad ? 0.55 : 1);     // in a hurry: one second
-  return new Promise((done) => moves.add({ person, way: [...way], speed, paper, pace: hurry ? 60 : sad ? 280 : 130, sad, done }));
+  const pace = hurry ? 60 : sad ? 280 : 130;
+  return new Promise((done) => moves.add({ person, way: [...way], speed, paper, pace, sad, hurry, wait, done }));
 }
 
 function fly(from, to, color) {
@@ -576,7 +602,7 @@ const PLAYS = {
     const taker = workerAt(card, to) ?? restingOf(to), known = teams.has(to), seat = taker?.seat;
     let at = startSpot(from, "development");
     if (giver) {
-      await walk(giver, [...wayOut(giver), ...(known ? wayBeside(to, seat) : wayBelow("review"))], { paper: color });
+      await walk(giver, [...wayOut(giver), ...toOwnSpot(giver, known ? wayBeside(to, seat) : wayBelow("review"))], { paper: color });
       at = handSpot(giver);
     }
     if (known) {
@@ -589,17 +615,19 @@ const PLAYS = {
   async changes_requested({ card, from }, color, giver, taker) {
     const known = teams.has(from), seat = giver?.sits;
     if (!taker) return fly(giver ? deskSpot(from, seat) : startSpot(from, "review"), paperSpot(card, "waiting"), color);
-    await walk(taker, [...wayOut(taker), ...(known ? wayBeside(from, seat) : wayBelow("review"))]);
-    const home = taker.seat;
-    await walk(taker, [...wayOut(taker), ...(home === undefined ? wayBeside(taker.profile) : waySeat(taker.profile, home))],
-      { paper: color, sad: true });
+    await walk(taker, [...wayOut(taker), ...toOwnSpot(taker, known ? wayBeside(from, seat) : wayBelow("review"))]);
+    const home = taker.leaving ? undefined : taker.seat;
+    taker.returnsTo = home;
+    const back = home === undefined ? toOwnSpot(taker, wayBeside(taker.profile)) : waySeat(taker.profile, home);
+    await walk(taker, [...wayOut(taker), ...back], { paper: color, sad: true });
+    taker.returnsTo = undefined;
     if (home !== undefined) Object.assign(taker, { place: "desk", sits: home });
     if ((workerOf(card) !== taker || home === undefined) && !goesOn(card))
       await fly(handSpot(taker), paperSpot(card, "waiting"), color);
   },
 
   async completed({ card, from }, color, giver) {
-    if (giver) await walk(giver, [...wayOut(giver), ...wayBelow("done")], { paper: color });
+    if (giver) await walk(giver, [...wayOut(giver), ...toOwnSpot(giver, wayBelow("done"))], { paper: color });
     const goal = paperSpot(card, "done");
     await fly(giver ? handSpot(giver) : startSpot(from, "review"), goal, color);
     if (!still.matches) bursts.add(new art.Confetti(goal().x + 3, goal().y));
@@ -887,6 +915,23 @@ function drawSeated(tick) {
   }
 }
 
+/** Which way somebody walks now: -1, 0 or 1 for each axis. */
+function directionOf({ person, way }) {
+  const { x, y } = way[0]();
+  return [Math.sign(x - person.x), Math.sign(y - person.y)];
+}
+
+/** Is somebody just ahead who walks the same way? Then this one lets them go on, so that two people never walk as one. */
+function isBehind(move) {
+  const { person } = move, [right, down] = directionOf(move);
+  return [...moves].some((other) => {
+    const x = other.person.x - person.x, y = other.person.y - person.y;
+    if (other === move || other.wait > 0 || Math.hypot(x, y) >= STEP) return false;
+    const [otherRight, otherDown] = directionOf(other);
+    return right === otherRight && down === otherDown && (x * right + y * down || person.key - other.person.key) > 0;
+  });
+}
+
 /** One step along the way. Returns false at its end. */
 function advance({ person, way, speed }, seconds) {
   let left = speed * seconds;
@@ -911,6 +956,8 @@ function drawMoving(seconds, now) {
   const walking = new Map();
   for (const move of moves) {
     walking.set(move.person, move);
+    move.wait -= seconds;
+    if (move.wait > 0 || (!move.hurry && !still.matches && isBehind(move))) continue;
     if (advance(move, seconds)) continue;
     moves.delete(move);
     move.done(true);
@@ -918,6 +965,7 @@ function drawMoving(seconds, now) {
   for (const person of people) {
     if (person.place !== "moving") continue;
     const move = walking.get(person);
+    if (move?.wait > 0) continue;         // still outside
     ctx.save();
     if (person.clip) {          // behind the desk only the upper half shows
       ctx.beginPath();

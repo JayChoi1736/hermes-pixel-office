@@ -7,6 +7,7 @@ export const CELL = 40;          // narrowest seat
 export const SIGN = 10;          // height of a team's name sign
 export const BREAK = 15;         // floor along the wall, where the coffee, the water cooler and the plant stand
 export const WALKWAY = BREAK + 15;      // the same and the free floor before the first team, where everybody walks
+export const PERSON_H = 13;
 export const CAT = { w: 10, h: 6 };
 export const PAPER = { w: 24, h: 10 };
 // Inside a seat: where the character's head, the desk top and the desk front begin.
