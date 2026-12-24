@@ -7,7 +7,8 @@ const PUFFS = [[0, 0], [1, -1], [2, -2], [4, -3], [6, -4]];
 /** `links` are lists of points on the grid. The ones in `passed` are gold and lie on top of the others. */
 export function drawTracks(ctx, links, passed) {
   for (const points of links) eachPiece(points, (x, y, length, level) => {
-    for (let at = 0; at < length; at += 4) level ? rect(ctx, x + at, y - 3, 2, 6, TIES) : rect(ctx, x - 3, y + at, 6, 2, TIES);
+    // The ties lie on one grid, so that those of two links on the same track cover each other.
+    for (let at = -(level ? x : y) & 3; at < length; at += 4) level ? rect(ctx, x + at, y - 3, 2, 6, TIES) : rect(ctx, x - 3, y + at, 6, 2, TIES);
   });
   for (const [color, gold] of [[AHEAD, false], [PASSED, true]])
     for (const points of links) if (passed.has(points) === gold) eachPiece(points, (x, y, length, level) => {
