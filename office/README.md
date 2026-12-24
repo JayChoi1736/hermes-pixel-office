@@ -108,7 +108,7 @@ Every field is optional:
 | `completed_at` | When the run ended, in seconds since 1970 |
 | `title` | Name of the run, if `runs.names` has none |
 | `adopted` | List of card ids with another tenant that belong to the run |
-| `verify_id` | Id of the final check. Cards that wait for it are not part of the line. |
+| `verify_id` | Id of the final check, which ends the run when it is done. Cards that wait for it are not part of the line. |
 | `gate_id` | Id of a card that only holds the run back. It gets no station. |
 
 Without `verify_id`, the final check is the card that all others lead to, if there is one. While a file is half written,

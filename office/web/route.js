@@ -239,12 +239,14 @@ function rows(stops, width, v) {
   return { v, w: width, h: top + (order.length - 1) * rowH + 9 * v, train: SMALL, spots, links, label: xOf(count - 1) + side + 4 * v };
 }
 
-/** An order in which what follows a stop comes right after it, as far as nothing else is missing. */
+/** An order in which what follows a stop comes right after it, as far as nothing else is missing. The end comes last. */
 function rowOrder(stops) {
-  const order = [], left = [...stops];
+  const order = [], left = [...stops], { id: flag, after: ends } = stops.at(-1);
+  const isEnd = ({ id }) => id === flag || (ends.length === 1 && id === ends[0]);
   let last = null;
   while (left.length) {
-    const ready = left.filter(({ after }) => after.every((id) => order.some((stop) => stop.id === id)));
+    const free = left.filter(({ after }) => after.every((id) => order.some((stop) => stop.id === id)));
+    const ready = free.some((stop) => !isEnd(stop)) ? free.filter((stop) => !isEnd(stop)) : free;
     last = ready.find(({ after }) => after.includes(last?.id)) ?? ready[0];
     left.splice(left.indexOf(last), 1);
     order.push(last);

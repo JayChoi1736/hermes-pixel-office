@@ -75,6 +75,14 @@ class Members(RunCase):
         self.demo.link(cards["dye"], cards["dye"])
         self.assertEqual(list(self.shown()), ["Sew", "Dye", "Fold", "Fly", "Final check"])
 
+    def test_a_card_that_is_not_shown_still_holds_back_what_waits_for_it(self):
+        cards = [self.demo.card("shop", title, "maker", tenant="run-kite") for title in ("Sew", "Gate", "Dye")]
+        self.demo.link(cards[0], cards[1])
+        self.demo.link(cards[1], cards[2])
+        self.demo.run_file("kite", gate_id=cards[1].split("/")[1])
+        self.assertEqual([(s["title"], s["depth"], s["after"]) for s in self.line()["stations"]],
+                         [("Sew", 0, []), ("Dye", 1, [cards[0]])])
+
     def test_a_circle_is_opened_at_its_oldest_card(self):
         self.assertEqual(route(("a", "b", "c"), (("a", "b"), ("b", "c"), ("c", "a"))), {"a": (0, ()), "b": (1, ("a",)), "c": (2, ("b",))})
 
@@ -121,6 +129,13 @@ class Stations(RunCase):
         self.demo.comment(cards["sew"], "[ON HOLD] next week")
         self.assertEqual(self.shown()["Sew"], "blocked")
 
+    def test_a_card_that_was_begun_and_parked_keeps_its_train(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        self.demo.start(cards["sew"], "maker")
+        for status in ("scheduled", "todo", "ready"):
+            self.demo.set(cards["sew"], status=status)
+            self.assertEqual((self.shown()["Sew"], self.line()["stations"][0]["train"]), ("development", True), status)
+
     def test_an_old_card_of_a_run_is_still_a_station(self):
         cards = self.demo.run("shop", "kite", PLAN)
         self.demo.finish_card(cards["sew"], returned=2, ago=5 * 86400)
@@ -144,8 +159,14 @@ class Files(RunCase):
         self.demo.run_file("kite", adopted=[adopted], status="stalled")
         whole = (self.folder / "home/runs/kite/state.json").read_text()
         self.assertEqual((len(self.shown()), self.line()["status"]), (6, "stalled"))
-        self.state_file(whole[:-30])
-        self.assertEqual((len(self.shown()), self.line()["status"]), (6, "stalled"))        # as before, until it is complete
+        path = self.folder / "home/runs/kite/state.json"
+        for broken in (whole[:-30].encode(), whole[:-30].encode() + "\ud55c".encode()[:2],
+                       whole.replace("stalled", "\u00e9").encode("latin-1")):
+            path.write_bytes(broken)
+            self.assertEqual((len(self.shown()), self.line()["status"]), (6, "stalled"))    # as before, until it is complete
+        self.state_file('{"title": "\\ud83d", "adopted": ["\\ud83d"], "gate_id": "\\ud83d", "verify_id": "\\ud83d"}')
+        self.assertEqual((len(self.shown()), self.line()["title"]), (5, "?"))
+        json.dumps(self.state(), ensure_ascii=False).encode()
         for text in ("[]", "null", "7", '{"adopted": {"a": 1}, "status": [], "verify_id": 5, "completed_at": "soon", "board": null}',
                      '{"adopted": [1, null, ["x"]], "completed_at": true, "status": "stalled ", "gate_id": {}}'):
             self.state_file(text)
@@ -162,6 +183,16 @@ class Files(RunCase):
         self.demo.card("shop", "Sly", "maker", tenant="run-../kite")
         self.state_file(json.dumps({"status": "stalled"}), "../kite")
         self.assertEqual(self.line("../kite")["status"], "running")
+
+    def test_a_run_does_not_end_before_its_final_check(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        check = self.demo.card("shop", "Check from another team", "checker", tenant="other")
+        self.demo.run_file("kite", verify_id=check.split("/")[1])
+        for card in cards.values():
+            self.demo.finish_card(card)
+        self.assertEqual((self.line()["status"], self.line()["final"]), ("running", ""))
+        self.demo.run_file("kite", status="completed")
+        self.assertEqual(self.line()["status"], "finished")
 
     def test_a_finished_run_stays_for_a_day(self):
         cards = self.demo.run("shop", "kite", PLAN)

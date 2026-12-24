@@ -54,7 +54,7 @@ class RunFiles:
             old_version, state = self.seen.get(name, (None, {}))
             if version == old_version or about.st_size > STATE_BYTES:
                 return state
-            text = path.read_text(encoding="utf-8")
+            text = path.read_bytes()
         except OSError:
             self.seen.pop(name, None)
             return {}
@@ -68,12 +68,12 @@ class RunFiles:
     @staticmethod
     def _checked(found):
         """The fields the office uses, each only if it has the type it should have."""
-        def text(key):
-            return found[key] if isinstance(found.get(key), str) else ""
+        def text(value):        # JSON can hold half a character, which no database and no page takes
+            return value.encode("utf-8", "replace").decode("utf-8") if isinstance(value, str) else ""
 
         adopted, at = found.get("adopted"), found.get("completed_at")
-        return {**{key: text(key) for key in ("board", "status", "title", "verify_id", "gate_id")},
-                "adopted": [card for card in adopted if isinstance(card, str)][:500] if isinstance(adopted, list) else [],
+        return {**{key: text(found.get(key)) for key in ("board", "status", "title", "verify_id", "gate_id")},
+                "adopted": [text(card) for card in adopted if text(card)][:500] if isinstance(adopted, list) else [],
                 "completed_at": at if type(at) in (int, float) and 0 < at < 1e11 else 0}
 
 
@@ -97,25 +97,24 @@ class Runs:
             state = {}
         if state and state["status"] == "completed" and 0 < state["completed_at"] <= since:
             return None
-        adopted, final = state.get("adopted", []), state.get("verify_id", "")
+        adopted = state.get("adopted", [])
         rows = db.execute(f"SELECT {COLUMNS} FROM tasks WHERE status != 'archived' AND id != ? AND (tenant = ? OR id IN "
                           f"({self._marks(adopted)})) ORDER BY created_at, rowid",
                           (state.get("gate_id", ""), tenant, *adopted)).fetchall()
         cards = {row["id"]: row for row in rows}
         places = route(tuple(cards), self._links(db, cards))
+        final = state.get("verify_id") or self._last(places)
         if final in cards:
             later = self._behind(db, final) - self._ahead(places, final) - {final}
             if later & cards.keys():
                 cards = {card: row for card, row in cards.items() if card not in later}
                 places = route(tuple(cards), self._links(db, cards))
-        else:
-            final = self._last(places)
         if not cards:
             return None
-        done = [row["completed_at"] or 0 for row in cards.values() if row["status"] == "done"]
+        done = {card: row["completed_at"] or 0 for card, row in cards.items() if row["status"] == "done"}
         finished = 0
-        if state.get("status") == "completed" or (cards[final]["status"] == "done" if final else len(done) == len(cards)):
-            finished = state.get("completed_at") or (cards[final]["completed_at"] if final else 0) or max(done, default=0)
+        if state.get("status") == "completed" or (final in done if final else len(done) == len(cards)):
+            finished = state.get("completed_at") or done.get(final) or max(done.values(), default=0)
             if finished <= since:
                 return None
         # The final check is the end of the line, also when somebody forgot to link a card to it.
@@ -126,7 +125,8 @@ class Runs:
                                    tuple(cards)).fetchall())
         status = "finished" if finished else state["status"] if state.get("status") in HALTED else "running"
         return {"name": name, "title": self.names.get(name) or state.get("title") or name, "status": status,
-                "finished": finished, "started": min(row["created_at"] or 0 for row in cards.values()), "final": final,
+                "finished": finished, "started": min(row["created_at"] or 0 for row in cards.values()),
+                "final": final if final in cards else "",
                 "stations": [{"row": cards[card], "depth": deepest if card == final else places[card][0], "after": places[card][1],
                               "returned": returned.get(card, 0)} for card in order]}
 
@@ -135,9 +135,14 @@ class Runs:
         return ",".join("?" * len(values))
 
     def _links(self, db, cards):
-        rows = db.execute(f"SELECT parent_id, child_id FROM task_links WHERE child_id IN ({self._marks(cards)}) "
-                          "ORDER BY parent_id, child_id", tuple(cards)).fetchall()
-        return tuple((row["parent_id"], row["child_id"]) for row in rows if row["parent_id"] in cards)
+        """Who waits for whom, also over cards that are not on the line."""
+        marks = self._marks(cards)
+        rows = db.execute(
+            f"WITH RECURSIVE up(parent, child) AS (SELECT parent_id, child_id FROM task_links WHERE child_id IN ({marks}) "
+            "UNION SELECT link.parent_id, up.child FROM up JOIN task_links link ON link.child_id = up.parent "
+            f"WHERE up.parent NOT IN ({marks})) SELECT parent, child FROM up ORDER BY parent, child",
+            (*cards, *cards)).fetchall()
+        return tuple((row["parent"], row["child"]) for row in rows if row["parent"] in cards)
 
     @staticmethod
     def _behind(db, card):

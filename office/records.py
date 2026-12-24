@@ -232,7 +232,9 @@ class Records:
         """The runs on this board. A database that has no tenants or links yet has no runs either."""
         try:
             found = self.runs.of_board(db, board.slug, now - DONE_SECONDS)
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as error:
+            if "locked" in str(error):
+                raise
             return []
         known, asked = {card["id"]: card for card in cards}, {question["card"] for question in questions}
         return [{**run, "id": f"{board.slug}/{run['name']}", "board": board.slug, "title": clean(run["title"], 60),
@@ -252,8 +254,8 @@ class Records:
         """(what the station shows, whether a train is there). A train is a card that a bot has begun and not finished."""
         if row["status"] in STUCK:
             return "question" if asked else "blocked", bool(row["started_at"])
-        if row["status"] == "ready" and row["started_at"]:
-            return "development", True          # returned or unblocked, and a bot takes it up again soon
+        if stage == "waiting" and row["started_at"]:
+            return "development", True          # returned, unblocked or parked, and a bot goes on with it later
         return stage, stage in ("development", "review")
 
     @staticmethod

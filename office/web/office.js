@@ -655,9 +655,10 @@ function play(event, giver) {
 function apply(next) {
   const first = !office;
   office = next;
-  const fresh = newHandoffs(), free = MAX_PLAYS - playing - lines.riding();
+  const fresh = newHandoffs(), free = MAX_PLAYS - playing - lines.riding(travelling);
   const chosen = free > 0 ? fresh.slice(-free) : [];
-  lines.follow(office.lines, office.now, new Map(chosen.map(({ card, kind }) => [card, kind])), free - chosen.length);
+  const unread = new Set(office.boards.filter(({ ok }) => !ok).map(({ slug }) => slug));
+  lines.follow(office.lines, office.now, new Map(chosen.map(({ card, kind }) => [card, kind])), free - chosen.length, unread);
   // Whoever gives a paper away is found before the new state takes the job off them. After several hand-offs at once
   // the giver may be a bot that was never seen with the card. Then the paper flies.
   const givers = chosen.map(({ card, from }) => people.find((person) => person.job?.card === card && person.profile === from));

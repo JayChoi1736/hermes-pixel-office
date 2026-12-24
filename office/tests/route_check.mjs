@@ -19,7 +19,7 @@ const SHAPES = {
 };
 
 /** What the server sends for such a run: only direct links, sorted by depth, and the flag at the end. */
-function stopsOf(shape, count) {
+function stopsOf(shape, count, checked) {
   const stops = [], behind = new Map();
   for (let index = 0; index < count; index++) {
     const all = SHAPES[shape](index, count), implied = new Set(all.flatMap((before) => [...behind.get(before)]));
@@ -28,8 +28,10 @@ function stopsOf(shape, count) {
     stops.push({ id: index, after, depth: 1 + Math.max(-1, ...after.map((before) => stops[before].depth)) });
   }
   const waited = new Set(stops.flatMap(({ after }) => after)), ends = stops.filter(({ id }) => !waited.has(id)).map(({ id }) => id);
-  const depth = Math.max(...stops.map((stop) => stop.depth)) + 1;
-  return [...stops.sort((a, b) => a.depth - b.depth || a.id - b.id), { id: "flag", after: ends, depth }];
+  const depth = Math.max(...stops.map((stop) => stop.depth)) + 1, final = checked && stops.find(({ id }) => id === ends[0]);
+  if (final) final.depth = depth - 1;         // the final check ends the line, also when a card was not linked to it
+  stops.sort((a, b) => (a === final) - (b === final) || a.depth - b.depth || a.id - b.id);
+  return [...stops, { id: "flag", after: final ? [final.id] : ends, depth }];
 }
 
 const box = (left, top, right, bottom) => ({ left, top, right, bottom });
@@ -50,6 +52,8 @@ function problemsOf({ v, w, h, train, spots, links, label }, stops, dot, kind) {
     for (const [other, otherName, b] of boxes.slice(index + 1))
       if ((id !== other || [name, otherName].includes("text")) && meet(a, b)) problems.push(`${name} ${id} on ${otherName} ${other}`);
   });
+  if (kind === "rows" && stops.some(({ id }) => id !== "flag" && spots.get(id).y >= spots.get("flag").y))
+    problems.push("the flag is not at the end");
   const count = stops.reduce((sum, { after }) => sum + after.length, 0);
   if (kind !== "strip" && links.length !== count) problems.push(`${links.length} links instead of ${count}`);
   for (const { from, to, points } of links) {
@@ -70,8 +74,8 @@ function problemsOf({ v, w, h, train, spots, links, label }, stops, dot, kind) {
 let checked = 0;
 for (const shape of Object.keys(SHAPES))
   for (const count of [1, 2, 3, 5, 8, 11, 15, 22, 30, 45])
-    for (let round = 0; round < (["layers", "tangle"].includes(shape) ? 6 : 1); round++) {
-      const stops = stopsOf(shape, count), layouts = [];
+    for (let round = 0; round < (["layers", "tangle"].includes(shape) ? 6 : 2); round++) {
+      const stops = stopsOf(shape, count, round % 2 === 1), layouts = [];
       for (const width of [300, 366, 700, 760, 1100]) for (const v of [2, 3]) layouts.push([`strip ${width} ${v}`, strip(stops, width, v), 7, "strip"]);
       for (const width of [320, 390, 639, 640, 844, 1280, 1440, 1920])
         layouts.push([`map ${width}`, mapFor(stops, width, width * 0.6), 9, width < 640 ? "rows" : "columns"]);
