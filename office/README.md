@@ -105,16 +105,19 @@ Every field is optional:
 | Field | Meaning |
 |---|---|
 | `board` | Board of the run. The office ignores the file for a run on another board. |
-| `status` | `stalled` and `stopped` appear on the line. `completed` ends the run, but not before a final check on the line is done. |
-| `completed_at` | When the run ended, in seconds since 1970. The office uses it only with `completed`. |
+| `status` | `stalled` and `stopped` appear on the line. `completed` matters only if the final check is not on the line. |
 | `title` | Name of the run, if `runs.names` has none |
 | `adopted` | List of card ids with another tenant that belong to the run |
-| `verify_id` | Id of the final check, which ends the run when it is done. Cards that wait for it are not part of the line. |
+| `verify_id` | Id of the final check. Cards that wait for it are not part of the line. |
 | `gate_id` | Id of a card that only holds the run back. It gets no station. |
 
-Without `verify_id`, the final check is the card that all others lead to, if there is one. If `verify_id` names a card that
-is not on the line, the run stays open until `status` is `completed`. When all its cards are done, the line says that the
-final check is not there. While a file is half written, the office uses its last complete version.
+Without `verify_id`, the final check is the card that all others lead to, if there is one. The run ends when its final
+check is done, whatever the file says, and the 24 hours count from that moment. A card of the run that is created later
+opens the run again, unless it waits for the final check.
+
+A run without a final check ends when all its cards are done. If `verify_id` names a card that is not on the line, the line
+keeps all its cards, and `status` must be `completed` as well. Until then, the line says that the final check is not there.
+While a file is half written, the office uses its last complete version.
 
 ## Open it on a phone
 

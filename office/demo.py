@@ -333,7 +333,7 @@ def fill_runs(demo: Demo):
     cakes = demo.run("default", "cake-card", CAKES)
     for number, card in enumerate(cakes.values()):
         demo.finish_card(card, ago=7200 + 600 * (len(cakes) - number))
-    demo.run_file("cake-card", status="completed", completed_at=int(demo.clock()) - 7200, title="New cake card")
+    demo.run_file("cake-card", status="completed", title="New cake card")
     return market
 
 
@@ -364,12 +364,11 @@ def travel(demo: Demo, cards):
                 else:
                     demo.complete(card)
                     break
-        demo.run_file("night-market", status="completed", completed_at=int(demo.clock()))
+        demo.run_file("night-market", status="completed")
         yield 30
         for card in cards.values():
             demo.set(card, status="archived")
         cards = demo.run("kite-shop", "night-market", MARKET)
-        demo.run_file("night-market", completed_at=None)
         yield 5
 
 
