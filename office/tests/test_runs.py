@@ -242,6 +242,76 @@ class Safety(RunCase):
         self.assertIn("blocked", self.shown("window-show").values())
 
 
+@unittest.skipUnless(shutil.which("node"), "needs Node")
+class Trains(RunCase):
+    """What the page makes of the states of the server. Each look() is one more state that an open page gets."""
+
+    def setUp(self):
+        super().setUp()
+        self.web = self.folder / "web"
+        shutil.copytree(Path(__file__).parents[1] / "web", self.web)
+        (self.web / "package.json").write_text('{"type": "module"}')
+        self.looks, self.newest = [], 0
+        self.cards = self.demo.run("shop", "kite", PLAN)
+        self.demo.start(self.cards["sew"], "maker")
+        self.look()
+
+    def look(self):
+        state = self.state()
+        self.looks.append({"state": state, "played": {event["card"]: event["kind"] for event in state["handoffs"] if event["event"] > self.newest}})
+        self.newest = state["cursors"]["shop"]
+
+    def page(self, looks):
+        """[line id -> what it says and its trains], for each of these looks."""
+        player = subprocess.run(["node", str(Path(__file__).with_name("play_lines.mjs")), str(self.web)], input=json.dumps(looks),
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(player.stderr, "")
+        return json.loads(player.stdout)
+
+    def trains(self):
+        """[title of the card -> (red, moved)], for each look."""
+        titles = {card: PLAN[key][0] for key, card in self.cards.items()}
+        return [{titles.get(key, key): (train["red"], train["places"] > 1) for key, train in shown["shop/kite"]["trains"].items()}
+                for shown in self.page(self.looks)]
+
+    def test_a_card_that_gets_stuck_on_the_way_stands_at_its_station(self):
+        self.demo.complete(self.cards["sew"])
+        self.demo.start(self.cards["dye"], "maker")
+        self.look()
+        self.demo.block(self.cards["dye"], "[QUESTION] Which dye?")
+        self.look()
+        self.demo.set(self.cards["dye"], status="ready")
+        self.look()
+        self.assertEqual(self.trains(), [{"Sew": (False, False)}, {"Dye": (False, True)}, {"Dye": (True, False)}, {"Dye": (False, False)}])
+
+    def test_a_card_that_starts_and_gets_stuck_between_two_looks_does_not_ride(self):
+        self.demo.complete(self.cards["sew"])
+        self.demo.start(self.cards["dye"], "maker")
+        self.demo.block(self.cards["dye"], "[BLOCKED] no dye")
+        self.look()
+        self.assertEqual(self.trains()[1], {"Dye": (True, False)})
+
+    def test_a_returned_card_that_gets_stuck_does_not_roll_back(self):
+        self.demo.request_review(self.cards["sew"], "checker")
+        self.demo.start(self.cards["sew"], "checker", reviewing=True)
+        self.demo.request_changes(self.cards["sew"], "maker")
+        self.look()
+        self.demo.block(self.cards["sew"], "[BLOCKED] no thread")
+        self.look()
+        self.assertEqual(self.trains()[1:], [{"Sew": (False, True)}, {"Sew": (True, False)}])
+
+    def test_a_final_check_that_is_not_on_the_line_breaks_no_line(self):
+        self.demo.run("shop", "other", PLAN)
+        for card in self.cards.values():
+            self.demo.finish_card(card)
+        for card, says in ((self.cards["check"].split("/")[1], "Finished"), ("t_0000dead", "Final check. Not on the line")) * 2:
+            self.demo.run_file("kite", verify_id=card)
+            self.look()
+            for shown in (self.page(self.looks)[-1], self.page(self.looks[-1:])[0]):        # an open page and a new one
+                self.assertIn(f"kite. 5/5 done. {says}.", shown["shop/kite"]["says"])
+                self.assertIn("other. 0/5 done. Sew. Next.", shown["shop/other"]["says"])
+
+
 class Layout(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_nothing_overlaps_in_the_office_or_on_the_map(self):
