@@ -1,0 +1,5 @@
+# Your own settings, secrets of the phone page, and invented data. None of it belongs in the repository.
+/config.json
+/lan-*
+/demo-data/
+__pycache__/

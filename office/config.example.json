@@ -1,0 +1,30 @@
+{
+  "title": "Paper Moon Office",
+  "language": "en",
+  "port": 8113,
+  "hermes_home": "demo-data",
+  "profiles": {
+    "lead": "Olive",
+    "maker": "Pip",
+    "checker": "Moss",
+    "artist": "Juno",
+    "writer": "Fern",
+    "scout": "Bram"
+  },
+  "lead": "lead",
+  "projects": {
+    "kite-shop": {"name": "Kite Shop", "color": "#7fc8f8"}
+  },
+  "jira_base_url": "https://tickets.example.com",
+  "marks": {
+    "question": "[QUESTION]",
+    "hold": "[ON HOLD]",
+    "reason": "[BLOCKED]",
+    "decision": ["[DECIDED]"]
+  },
+  "lan": {
+    "enabled": false,
+    "port": 8114,
+    "hosts": ["my-computer.local"]
+  }
+}

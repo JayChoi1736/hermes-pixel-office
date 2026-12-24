@@ -1,0 +1,889 @@
+// The office page. It polls /state, gives every job a worker, and plays each hand-off that happens while it is open.
+// Card text only ever reaches the page through textContent.
+import * as art from "./scene.js";
+
+const POLL_MS = 2000;
+const MAX_PLAYS = 3;                // hand-offs that may be on their way at the same time; the rest apply at once
+const MAX_SEATS = 12;               // workers in one team area; more jobs are behind the "+N" next to the name
+const STAGES = ["waiting", "development", "review", "done"];
+const PAPERS = ["#f2c14e", "#7fc8f8", "#a8e6a1", "#ff9aa2", "#cdb4f6", "#ffb677", "#8fe3d9", "#e6e6a8"];
+const SOURCES = ["cron", "discord", "slack", "telegram"];
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+const $ = (id) => document.getElementById(id);
+
+let texts = {}, language = "en";
+let office = null;                  // the latest /state
+let room = null;                    // where everything is in this window, in art pixels
+let backdrop = null;                // the empty room, drawn once per layout
+const teams = new Map();            // profile -> {profile, name, look, seats}, in the order of the room
+const people = [];                  // {profile, look, job, seat, sits, place, x, y, errand, helpers, leaving}
+const colors = new Map();           // board -> colour of its papers
+const seen = new Map();             // board -> newest event this page has dealt with
+const travelling = new Map();       // card -> number of hand-offs that carry it right now
+const queues = new Map();           // person or card -> the last thing it has to do
+const moves = new Set(), flights = new Set(), bursts = new Set();
+let playing = 0;
+
+// ---- small helpers ---------------------------------------------------------------------------------------------
+
+function say(key, values = {}) {
+  return (texts[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? "");
+}
+
+function make(tag, className = "", text = "") {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text) element.textContent = text;
+  return element;
+}
+
+function button(className, onClick) {
+  const element = make("button", className);
+  element.type = "button";
+  element.addEventListener("click", onClick);
+  return element;
+}
+
+async function get(path) {
+  const answer = await fetch(path, { signal: AbortSignal.timeout(10000) });
+  if (answer.status === 401) location.assign("/login");
+  if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
+  return answer.json();
+}
+
+/** Make the children of `container` match `items`, keeping elements (and with them the keyboard focus) alive. */
+function sync(container, items, keyOf, create, update) {
+  const wanted = new Set(items.map(keyOf)), focused = document.activeElement;
+  const old = new Map();
+  for (const child of [...container.children])
+    if (wanted.has(child.dataset.key)) old.set(child.dataset.key, child);
+    else child.remove();
+  let next = container.firstElementChild;
+  for (const item of items) {
+    const key = keyOf(item), element = old.get(key) ?? create(item);
+    element.dataset.key = key;
+    update(element, item);
+    if (element === next) next = next.nextElementSibling;
+    else container.insertBefore(element, next);
+  }
+  if (focused !== document.activeElement && container.contains(focused)) focused.focus({ preventScroll: true });
+}
+
+function setText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+const unit = (value, name) => new Intl.NumberFormat(language, { style: "unit", unit: name, unitDisplay: "short" }).format(value);
+
+function duration(since) {
+  const seconds = Math.max(0, Math.floor(office.now - since)), minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return unit(seconds, "second");
+  return minutes < 60 ? unit(minutes, "minute") : `${unit(Math.floor(minutes / 60), "hour")} ${unit(minutes % 60, "minute")}`;
+}
+
+function clock(at) {
+  const when = new Date(at * 1000), today = when.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(language, {
+    hour: "2-digit", minute: "2-digit", ...(today ? {} : { month: "short", day: "numeric" }),
+  }).format(when);
+}
+
+// ---- what the records say --------------------------------------------------------------------------------------
+
+const cardOf = (id) => office.cards.find((card) => card.id === id);
+const boardOf = (slug) => office.boards.find((board) => board.slug === slug);
+const jobsOf = (profile) => office.jobs.filter((job) => job.profile === profile);
+const shortTitle = (title) => title.replace(/^(\[[^\]]*\]\s*)+/, "") || title;
+const shortTicket = (ticket) => (ticket.length > 11 ? `…${ticket.slice(-10)}` : ticket);
+const activityOf = (job) => say(`activity.${job?.activity ?? "idle"}`);
+
+function colorOf(slug) {
+  if (!colors.has(slug)) colors.set(slug, boardOf(slug)?.color || PAPERS[colors.size % PAPERS.length]);
+  return colors.get(slug);
+}
+
+function inkOn(color) {
+  const [r, g, b] = [1, 3, 5].map((at) => parseInt(color.slice(at, at + 2), 16));
+  return r * 0.299 + g * 0.587 + b * 0.114 > 120 ? "#1a1423" : "#ffffff";
+}
+
+function chatName(job) {
+  const name = say(`source.${SOURCES.includes(job.source) ? job.source : "other"}`);
+  return job.chats?.length > 1 ? `${name} · ${job.chats.length}` : name;
+}
+
+// ---- people ----------------------------------------------------------------------------------------------------
+
+const present = (profile) => people.filter((person) => person.profile === profile && !person.leaving);
+const workerOf = (card) => people.find((person) => person.job?.card === card && !person.leaving);
+/** The same, if it is a worker of this bot: a later hand-off may already have given the card to another one. */
+const workerAt = (card, profile) => present(profile).find((person) => person.job?.card === card);
+const restingOf = (profile) => present(profile).find((person) => !person.job && !person.errand);
+
+function leadAtDoor() {
+  if (!office.questions.length) return undefined;
+  const all = present(office.lead).filter((person) => !person.errand);
+  return all.find((person) => person.place === "door") ?? all.find((person) => !person.job)
+    ?? all.find((person) => !person.job.card) ?? all[0];
+}
+
+let nextKey = 1;
+
+function join(profile, seat, { atDesk = false, errand = "" } = {}) {
+  const person = {
+    key: String(nextKey++), profile, look: teams.get(profile).look, job: null, seat, sits: seat,
+    place: atDesk ? "desk" : "gate", x: 0, y: 0, errand, helpers: new Map(), leaving: false,
+  };
+  people.push(person);
+  return person;
+}
+
+function freeSeat(profile) {
+  const taken = new Set(present(profile).map((person) => person.seat));
+  for (let seat = 0; seat < MAX_SEATS; seat++) if (!taken.has(seat)) return seat;
+  return undefined;
+}
+
+/** One worker per job, each in a seat it keeps. A bot without a job has one resting character. */
+function seatPeople(first) {
+  const jobs = new Map(office.jobs.map((job) => [job.id, job]));
+  for (const person of people) person.job = jobs.get(person.job?.id) ?? null;
+  const visitors = [...office.jobs].sort((a, b) => a.profile.localeCompare(b.profile));
+  for (const { profile, name } of [...office.residents, ...visitors])
+    if (!teams.has(profile)) teams.set(profile, { profile, name, look: art.looksOf(profile, teams.size), seats: 1 });
+
+  const given = new Set(people.map((person) => person.job?.id));
+  for (const job of office.jobs) {
+    if (given.has(job.id)) continue;
+    const carrier = job.card && present(job.profile).find((person) => person.errand === job.card);
+    const free = carrier || restingOf(job.profile), seat = free?.seat ?? freeSeat(job.profile);
+    if (seat === undefined) continue;
+    Object.assign(free ?? join(job.profile, seat, { atDesk: first }), { job, seat, errand: "" });
+  }
+
+  for (const team of teams.values()) {
+    const mine = present(team.profile), working = mine.some((person) => person.job);
+    const idle = mine.filter((person) => !person.job && !person.errand);
+    if (!working) (idle.shift() ?? join(team.profile, 0, { atDesk: first })).seat = 0;
+    for (const person of idle) person.leaving = true;
+    team.seats = Math.max(team.seats, ...present(team.profile).map((person) => (person.seat ?? 0) + 1));
+  }
+
+  for (const person of people) {
+    const here = new Set((person.job?.helpers ?? []).map((helper) => helper.id));
+    for (const id of here)
+      if (!person.helpers.has(id)) person.helpers.set(id, { look: art.looksOf(id), out: first ? 1 : 0 });
+    for (const [id, helper] of person.helpers) helper.here = here.has(id);
+  }
+}
+
+/** Give back empty seats. Only when nobody is looking: a finished card must not move the others. */
+function tidy() {
+  for (const [profile, team] of teams) {
+    const mine = people.filter((person) => person.profile === profile);
+    const visitor = !office.residents.some((resident) => resident.profile === profile);
+    if (visitor && !mine.some((person) => person.job || queues.has(person))) {
+      for (const person of mine) people.splice(people.indexOf(person), 1);
+      teams.delete(profile);
+    } else team.seats = Math.max(1, ...present(profile).map((person) => (person.seat ?? 0) + 1));
+  }
+}
+
+/** Run `job` when everything it needs is free. Things for the same person or card happen one after the other. */
+function queue(needs, job) {
+  const turn = Promise.all(needs.map((need) => queues.get(need))).then(job).catch(console.error).finally(() => {
+    for (const need of needs) if (queues.get(need) === turn) queues.delete(need);
+  });
+  for (const need of needs) queues.set(need, turn);
+  return turn;
+}
+
+/** Everybody goes where they belong: out of the door, to the door with a question, or to their seat. */
+function settle(person) {
+  const goalOf = () => (person.leaving ? "gate" : person === leadAtDoor() ? "door" : "desk");
+  const there = (goal) => person.place === goal && (goal !== "desk" || person.sits === person.seat);
+  if (person.errand || (!person.leaving && there(goalOf()) && !queues.has(person))) return;
+  queue([person], async () => {
+    const goal = goalOf(), { profile, seat } = person;
+    if (person.errand) return;
+    if (!there(goal)) {
+      await walk(person, [...wayOut(person), ...(goal === "desk" ? waySeat(profile, seat) : [() => standing(goal)])]);
+      Object.assign(person, { place: goal, sits: seat });
+    }
+    if (person.leaving && people.includes(person)) people.splice(people.indexOf(person), 1);
+    render();
+  });
+}
+
+// ---- layout ----------------------------------------------------------------------------------------------------
+
+function plan(size, width, narrow, most) {
+  const w = Math.floor(width / size), columns = narrow ? 2 : 4, left = narrow ? 2 : 36;
+  const boardW = w - left - 2, columnW = Math.floor((boardW - 1 - columns) / columns);
+  const perRow = Math.max(1, Math.floor((columnW - 1) / (art.PAPER.w + 1)));
+  const rows = Math.min(4, Math.max(2, Math.ceil(most / perRow)));
+  const columnH = 7 + rows * (art.PAPER.h + 1), boardH = 2 + (narrow ? 2 * columnH + 1 : columnH);
+  const wall = boardH + 4 + (narrow ? 20 : 0), door = { x: 6, y: wall - 17 };
+  const windows = narrow ? Array.from({ length: Math.floor((w - 44) / 24) }, (_, index) => 40 + index * 24) : [];
+
+  const perLine = Math.max(1, Math.floor((w - 8) / art.CELL)), cell = Math.min(56, Math.floor((w - 8) / perLine));
+  const floors = Array.from({ length: perLine }, (_, index) => arrange(index + 1, perLine, wall + art.WALKWAY));
+  const floor = floors.reduce((best, next) => (next.h < best.h ? next : best));
+  return {
+    size, w, ...floor, wall, door, windows, columns, columnW, columnH, cell, slots: perRow * rows,
+    board: { x: left, y: 2, w: boardW, h: boardH }, x0: Math.floor((w - perLine * cell) / 2), walkY: wall + 3,
+    gate: { x: door.x + 2, y: wall + 2 }, waiting: { x: door.x + 15, y: wall + 3 },
+  };
+}
+
+/** The team areas beside and below each other, with at most `wide` seats in one row of an area. */
+function arrange(wide, perLine, top) {
+  const areas = {};
+  let column = 0, y = top, tallest = 0;
+  for (const { profile, seats, look } of teams.values()) {
+    const across = Math.min(seats, wide), h = art.SIGN + Math.ceil(seats / wide) * art.ROW + 3;
+    if (column + across > perLine) {
+      y += tallest;
+      column = tallest = 0;
+    }
+    areas[profile] = { column, y, across, h, color: look.shirt };
+    column += across;
+    tallest = Math.max(tallest, h);
+  }
+  return { areas, wide, h: y + tallest };
+}
+
+function layout() {
+  const scene = $("scene"), width = scene.clientWidth, narrow = width < 640;
+  const above = Math.ceil(scene.getBoundingClientRect().top + scrollY);
+  const most = Math.max(...STAGES.map((stage) => office.stages[stage]));
+  let next;
+  for (let size = narrow ? 3 : 6; size >= 3; size--) {        // the largest pixels that need no scrolling
+    next = plan(size, width, narrow, most);
+    if (above + next.h * size <= innerHeight) break;
+  }
+  next.h = Math.max(next.h, Math.floor((innerHeight - above) / next.size));      // floor down to the edge
+  if (JSON.stringify(next) === JSON.stringify(room)) return;
+  room = next;
+  document.documentElement.style.setProperty("--u", `${room.size}px`);
+  scene.style.height = `${room.h * room.size}px`;
+  for (const canvas of [$("room"), $("moving")]) {
+    canvas.width = room.w;
+    canvas.height = room.h;
+    canvas.style.width = `${room.w * room.size}px`;
+    canvas.style.height = `${room.h * room.size}px`;
+  }
+  backdrop = document.createElement("canvas");
+  backdrop.width = room.w;
+  backdrop.height = room.h;
+  art.drawRoom(backdrop.getContext("2d"), room);
+  put($("wall"), room.board.x, room.board.y, room.board.w, room.board.h);
+  $("wall").style.gridTemplateColumns = `repeat(${room.columns}, ${room.columnW * room.size}px)`;
+  $("wall").style.gridAutoRows = `${room.columnH * room.size}px`;
+  $("wall").style.rowGap = `${room.size}px`;
+  put($("lead"), room.waiting.x - 8, room.wall - 6, 24, 23);
+}
+
+function put(element, x, y, w, h) {
+  Object.assign(element.style, {
+    left: `${x * room.size}px`, top: `${y * room.size}px`, width: `${w * room.size}px`, height: `${h * room.size}px`,
+  });
+}
+
+function spotOf(profile, seat = 0) {
+  const area = room.areas[profile] ?? { column: 0, y: room.wall + art.WALKWAY };
+  const x = room.x0 + (area.column + (seat % room.wide)) * room.cell;
+  const y = area.y + art.SIGN + Math.floor(seat / room.wide) * art.ROW;
+  const desk = x + Math.floor((room.cell - art.DESK) / 2);
+  return { x, y, desk, sitX: desk + 12, sitY: y + art.HEAD, gapX: x - 4, top: y + art.DESK_TOP };
+}
+
+const standing = (place) => (place === "door" ? room.waiting : room.gate);
+
+// ---- drawing the page ------------------------------------------------------------------------------------------
+
+function render() {
+  renderHeader();
+  layout();
+  for (const [index, stage] of STAGES.entries()) renderColumn($("wall").children[index], stage);
+  sync($("teams"), [...teams.values()], (team) => team.profile, createTeam, updateTeam);
+  const lead = leadAtDoor(), count = office.questions.length;
+  $("lead").hidden = !lead;
+  if (lead) {
+    setText($("lead").firstElementChild, `! ${count}`);
+    $("lead").setAttribute("aria-label", `${teams.get(lead.profile).name}. ${say("header.questions", { n: count })}`);
+  }
+  drawn = -1;
+}
+
+function renderHeader() {
+  const bots = new Set(office.jobs.map((job) => job.profile)).size;
+  setText($("summary"), say("header.working", { bots, jobs: office.jobs.length }));
+  $("summary").classList.remove("bad");
+  $("ask").hidden = !office.questions.length;
+  setText($("ask"), say("header.questions", { n: office.questions.length }));
+  const used = new Set(office.cards.map((card) => card.board));
+  sync($("projects"), office.boards.filter((board) => used.has(board.slug) || !board.ok), (board) => board.slug,
+    () => make("li"), (item, board) => {
+      setText(item, board.name);
+      item.classList.toggle("bad", !board.ok);
+      item.title = board.ok ? "" : say("header.unreadable", { name: board.name });
+      item.style.setProperty("--paper", colorOf(board.slug));
+    });
+}
+
+function renderColumn(column, stage) {
+  const cards = office.cards.filter((card) => card.stage === stage);
+  setText(column.querySelector("h2"), `${say(`stage.${stage}`)} ${cards.length}`);
+  const fits = cards.length <= room.slots;
+  const items = fits ? cards : [...cards.slice(0, room.slots - 1), { more: cards.length - room.slots + 1 }];
+  sync(column.querySelector(".papers"), items, (item) => item.id ?? "more",
+    (item) => (item.more ? button("paper more", () => openPanel({ kind: "stage", stage })) : createPaper()), (element, item) => {
+      if (item.more) {
+        setText(element, `+${item.more}`);
+        element.setAttribute("aria-label", say("stage.more", { n: item.more, stage: say(`stage.${stage}`) }));
+      } else updatePaper(element, item, travelling.has(item.id) || Boolean(workerOf(item.id)));
+    });
+}
+
+function createPaper() {
+  const paper = button("paper", () => openPanel({ kind: "card", card: paper.dataset.card }));
+  paper.append(make("span", "ticket"), make("span", "title"));
+  return paper;
+}
+
+function updatePaper(paper, card, away) {
+  const color = colorOf(card.board);
+  paper.dataset.card = card.id;
+  paper.style.setProperty("--paper", color);
+  paper.style.setProperty("--text", inkOn(color));
+  setText(paper.firstElementChild, shortTicket(card.ticket));
+  setText(paper.lastElementChild, shortTitle(card.title));
+  paper.classList.toggle("blocked", card.blocked);
+  paper.classList.toggle("away", away);
+  paper.title = card.title;
+  const label = say("card.label", { title: card.title, project: boardOf(card.board)?.name, stage: say(`stage.${card.stage}`) });
+  paper.setAttribute("aria-label", card.blocked ? `${label} ${say("card.blocked")}` : label);
+}
+
+function createTeam({ profile }) {
+  const area = make("section", "team"), openTeam = () => openPanel({ kind: "team", profile });
+  const sign = button("sign", openTeam);
+  sign.append(make("span", "name"), make("span", "count"));
+  area.append(sign, button("more", openTeam), make("div", "seats"));
+  return area;
+}
+
+function updateTeam(element, { profile, name }) {
+  const area = room.areas[profile], jobs = jobsOf(profile), count = say("team.jobs", { n: jobs.length });
+  const seated = present(profile).filter((person) => person.seat !== undefined).sort((a, b) => a.seat - b.seat);
+  const hidden = jobs.length - seated.filter((person) => person.job).length;
+  const [sign, more, seats] = element.children;
+  put(element, room.x0 + area.column * room.cell, area.y, area.across * room.cell, area.h);
+  setText(sign.firstElementChild, name);
+  setText(sign.lastElementChild, jobs.length > 1 ? count : "");
+  sign.setAttribute("aria-label", `${name}. ${jobs.length > 1 ? count : activityOf(jobs[0])}`);
+  more.hidden = !hidden;
+  setText(more, `+${hidden}`);
+  more.setAttribute("aria-label", say("team.more", { name, n: hidden }));
+  sync(seats, seated, (person) => person.key, createSeat, updateSeat);
+}
+
+function createSeat(person) {
+  const seat = make("div", "seat"), words = make("span", "words");
+  const worker = button("worker", () => openPanel(person.job?.card ? { kind: "card", card: person.job.card }
+    : { kind: person.job ? "chats" : "team", profile: person.profile }));
+  words.append(make("span", "ticket"), make("span", "title"));
+  worker.append(make("span", "bubble"), words);
+  seat.append(worker, createPaper());
+  return seat;
+}
+
+function updateSeat(seat, person) {
+  const { job, profile } = person, area = room.areas[profile], spot = spotOf(profile, person.seat);
+  const card = job?.card && cardOf(job.card), [worker, paper] = seat.children;
+  const [bubble, words] = worker.children, [ticket, title] = words.children;
+  put(seat, spot.x + 1 - room.x0 - area.column * room.cell, spot.y - area.y, room.cell - 2, art.ROW - 1);
+  seat.style.setProperty("--desk", `${(spot.desk - spot.x) * room.size}px`);
+  seat.dataset.card = job?.card ?? "";
+  bubble.className = `bubble ${job?.activity ?? "idle"}`;
+  bubble.hidden = !job && person.place !== "desk";
+  setText(bubble, activityOf(job));
+  setText(ticket, card ? card.ticket : "");
+  if (card) setText(title, shortTitle(card.title));
+  else setText(title, job && !job.card ? chatName(job) : person.place === "door" ? say("team.atDoor") : "");
+  worker.setAttribute("aria-label", `${ticket.textContent} ${title.textContent || teams.get(profile).name}. ${bubble.textContent}`.trim());
+  paper.hidden = !card;
+  if (card) updatePaper(paper, card, travelling.has(card.id));
+}
+
+// ---- walking ---------------------------------------------------------------------------------------------------
+// People leave their seat through the gap beside it, use the free floor below the wall, and enter the next gap.
+// A way is a list of functions, asked again in every frame, so that a new layout only changes where people walk to.
+
+const gapTop = (profile, seat) => () => ({ x: spotOf(profile, seat).gapX, y: room.walkY });
+const gapBeside = (profile, seat, hidden = false) => () => {
+  const spot = spotOf(profile, seat);
+  return { x: spot.gapX, y: spot.sitY, clip: hidden ? spot.top : 0 };
+};
+const wayBeside = (profile, seat) => [gapTop(profile, seat), gapBeside(profile, seat)];
+const wayBelow = (stage) => [() => ({ x: columnSpot(stage).x - 4, y: room.walkY })];
+
+function waySeat(profile, seat) {
+  return [...wayBeside(profile, seat), () => {
+    const spot = spotOf(profile, seat);
+    return { x: spot.sitX, y: spot.sitY, clip: spot.top };
+  }];
+}
+
+function wayOut(person) {
+  if (person.place === "desk") return [gapBeside(person.profile, person.sits, true), gapTop(person.profile, person.sits)];
+  return [() => ({ x: person.x, y: room.walkY })];
+}
+
+function walk(person, way, { paper = null, sad = false } = {}) {
+  const spot = spotOf(person.profile, person.sits);
+  if (person.place === "desk") Object.assign(person, { x: spot.sitX, y: spot.sitY });
+  else if (person.place !== "moving") Object.assign(person, standing(person.place));
+  Object.assign(person, { place: "moving", clip: 0 });
+  render();
+  const points = way.map((point) => point());
+  if (still.matches) {
+    Object.assign(person, points.at(-1), { clip: 0 });
+    return Promise.resolve();
+  }
+  let length = 0, from = person;
+  for (const point of points) {
+    length += Math.hypot(point.x - from.x, point.y - from.y);
+    from = point;
+  }
+  const speed = Math.max(45, length / 5) * (sad ? 0.55 : 1);
+  return new Promise((done) => moves.add({ person, way: [...way], speed, paper, sad, done }));
+}
+
+function fly(from, to, color) {
+  if (still.matches) return Promise.resolve();
+  return new Promise((done) => flights.add({ from, to, color, age: 0, done }));
+}
+
+// ---- hand-offs -------------------------------------------------------------------------------------------------
+
+function centerOf(element) {
+  const box = element.getBoundingClientRect(), scene = $("scene").getBoundingClientRect();
+  return {
+    x: (box.left + box.width / 2 - scene.left) / room.size - 3, y: (box.top + box.height / 2 - scene.top) / room.size - 2,
+  };
+}
+
+const columnOf = (stage) => $("wall").children[STAGES.indexOf(stage)];
+const columnSpot = (stage) => centerOf(columnOf(stage).querySelector("h2"));
+const handSpot = (person) => () => ({ x: person.x + 6, y: person.y + 6 });
+const deskSpot = (profile, seat) => () => ({ x: spotOf(profile, seat).desk + 9, y: spotOf(profile, seat).top + 3 });
+
+/** Where the records say the paper is: on a worker's desk, on the wall, or behind the "+N" of its column. */
+const paperSpot = (id, stage) => () => {
+  const worker = workerOf(id);
+  if (worker) return deskSpot(worker.profile, worker.seat)();
+  const column = columnOf(cardOf(id)?.stage ?? stage);
+  const paper = [...column.querySelectorAll(".paper")].find((element) => element.dataset.card === id);
+  return centerOf(paper ?? column.querySelector(".more") ?? column.querySelector("h2"));
+};
+
+/** Where a paper starts when nobody was seen with it: at the first desk of the bot that had it, or on the wall. */
+const startSpot = (profile, stage) => (teams.has(profile) ? deskSpot(profile) : () => columnSpot(stage));
+/** Another hand-off of the same card is waiting, and goes on from where this one ends. */
+const goesOn = (card) => travelling.get(card) > 1;
+
+const PLAYS = {
+  async review_requested({ card, from, to }, color, giver) {
+    const taker = workerAt(card, to) ?? restingOf(to), known = teams.has(to), seat = taker?.seat;
+    let at = startSpot(from, "development");
+    if (giver) {
+      await walk(giver, [...wayOut(giver), ...(known ? wayBeside(to, seat) : wayBelow("review"))], { paper: color });
+      at = handSpot(giver);
+    }
+    if (known) {
+      await fly(at, deskSpot(to, seat), color);
+      at = deskSpot(to, seat);
+    }
+    if ((!taker || workerOf(card) !== taker) && !goesOn(card)) await fly(at, paperSpot(card, "review"), color);
+  },
+
+  async changes_requested({ card, from }, color, giver, taker) {
+    const known = teams.has(from), seat = giver?.sits;
+    if (!taker) return fly(giver ? deskSpot(from, seat) : startSpot(from, "review"), paperSpot(card, "waiting"), color);
+    await walk(taker, [...wayOut(taker), ...(known ? wayBeside(from, seat) : wayBelow("review"))]);
+    const home = taker.seat;
+    await walk(taker, [...wayOut(taker), ...(home === undefined ? wayBeside(taker.profile) : waySeat(taker.profile, home))],
+      { paper: color, sad: true });
+    if (home !== undefined) Object.assign(taker, { place: "desk", sits: home });
+    if ((workerOf(card) !== taker || home === undefined) && !goesOn(card))
+      await fly(handSpot(taker), paperSpot(card, "waiting"), color);
+  },
+
+  async completed({ card, from }, color, giver) {
+    if (giver) await walk(giver, [...wayOut(giver), ...wayBelow("done")], { paper: color });
+    const goal = paperSpot(card, "done");
+    await fly(giver ? handSpot(giver) : startSpot(from, "review"), goal, color);
+    if (!still.matches) bursts.add(new art.Confetti(goal().x + 3, goal().y));
+  },
+};
+
+/** Hand-offs that happened since the last look. The first look at a board only remembers where it stands. */
+function newHandoffs() {
+  const fresh = office.handoffs.filter((event) => seen.has(event.board) && event.event > seen.get(event.board));
+  for (const [board, newest] of Object.entries(office.cursors)) seen.set(board, newest);
+  return fresh;
+}
+
+function play(event, giver) {
+  // Everybody is chosen here, once: the jobs may change while the paper is on its way.
+  let taker;
+  if (event.kind === "changes_requested" && teams.has(event.to))
+    taker = workerAt(event.card, event.to) ?? restingOf(event.to) ?? join(event.to, undefined, { errand: event.card });
+  const [from, to] = [event.from, event.to].map((profile) => teams.get(profile)?.name ?? profile);
+  playing++;
+  travelling.set(event.card, (travelling.get(event.card) ?? 0) + 1);
+  $("log").append(make("p", "", say(`log.${event.kind}`, { from, to, card: shortTitle(event.title) })));
+  while ($("log").children.length > 20) $("log").firstElementChild.remove();
+  queue([event.card, giver, taker].filter(Boolean), () => PLAYS[event.kind](event, colorOf(event.board), giver, taker)).then(() => {
+    playing--;
+    const left = travelling.get(event.card) - 1;
+    if (left) travelling.set(event.card, left);
+    else travelling.delete(event.card);
+    if (taker?.errand) Object.assign(taker, { errand: "", leaving: true });
+    render();
+    for (const person of [...people]) settle(person);
+  });
+}
+
+function apply(next) {
+  const first = !office;
+  office = next;
+  const fresh = newHandoffs(), free = MAX_PLAYS - playing;
+  const chosen = free > 0 ? fresh.slice(-free) : [];
+  // Whoever gives a paper away is found before the new state takes the job off them. After several hand-offs at once
+  // the giver may be a bot that was never seen with the card. Then the paper flies.
+  const givers = chosen.map(({ card, from }) => people.find((person) => person.job?.card === card && person.profile === from));
+  seatPeople(first);
+  if (first) {
+    const lead = leadAtDoor();
+    if (lead) lead.place = "door";
+  }
+  chosen.forEach((event, index) => play(event, givers[index]));
+  render();
+  for (const person of [...people]) settle(person);
+  fillPanel();
+}
+
+// ---- animation -------------------------------------------------------------------------------------------------
+
+let last = 0, drawn = -1, movingDrawn = false;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!room) return;
+  const seconds = Math.min(0.1, (now - last) / 1000), tick = still.matches ? 0 : Math.floor(now / 130);
+  last = now;
+  const growing = growHelpers(seconds);
+  if (tick !== drawn || growing) drawSeated(tick);
+  drawn = tick;
+  const moving = moves.size || flights.size || bursts.size || people.some((person) => person.place === "moving");
+  if (moving || movingDrawn) drawMoving(seconds, now);
+  movingDrawn = Boolean(moving);
+}
+
+function growHelpers(seconds) {
+  let changed = false;
+  for (const person of people)
+    for (const [id, helper] of person.helpers) {
+      const goal = helper.here ? 1 : 0;
+      if (helper.out !== goal) {
+        const step = still.matches ? 1 : seconds * 2;
+        helper.out = helper.here ? Math.min(1, helper.out + step) : Math.max(0, helper.out - step);
+        changed = true;
+      } else if (!helper.here) person.helpers.delete(id);
+    }
+  return changed;
+}
+
+function drawSeated(tick) {
+  const ctx = $("room").getContext("2d");
+  ctx.drawImage(backdrop, 0, 0);
+  for (const { profile, seats } of teams.values()) {
+    const mine = people.filter((person) => person.profile === profile);
+    for (let seat = 0; seat < seats; seat++) {
+      const spot = spotOf(profile, seat), sitting = mine.find((person) => person.place === "desk" && person.sits === seat);
+      const owner = mine.find((person) => person.seat === seat && !person.leaving);
+      if (sitting) {
+        const activity = sitting.job?.activity ?? "idle", awake = !["idle", "quiet"].includes(activity);
+        const beat = tick + Number(sitting.key);
+        art.drawPerson(ctx, sitting.look, spot.sitX, spot.sitY + (awake && beat % 8 < 4 ? 1 : 0),
+          { hands: ["run", "write"].includes(activity) && beat % 2 });
+      }
+      const helpers = [...(owner?.helpers.values() ?? [])];
+      helpers.slice(0, 2).forEach((helper, index) =>
+        art.drawHelper(ctx, helper.look, spot.desk + index * 6, spot.top, helper.out, (tick >> 2) % 2 === index ? 1 : 0));
+      if (helpers.length > 2) art.drawNumber(ctx, `+${helpers.length - 2}`, spot.desk, spot.y + 7, "#e8c170");
+      art.drawDesk(ctx, spot.desk, spot.y, owner?.job?.activity, tick);
+    }
+  }
+  for (const person of people)
+    if (person.place === "door") art.drawPerson(ctx, person.look, room.waiting.x, room.waiting.y);
+}
+
+/** One step along the way. Returns false at its end. */
+function advance({ person, way, speed }, seconds) {
+  let left = speed * seconds;
+  while (way.length) {
+    const goal = way[0](), distance = Math.hypot(goal.x - person.x, goal.y - person.y);
+    person.clip = goal.clip ?? 0;
+    if (distance > left) {
+      person.x += ((goal.x - person.x) / distance) * left;
+      person.y += ((goal.y - person.y) / distance) * left;
+      return true;
+    }
+    Object.assign(person, { x: goal.x, y: goal.y });
+    left -= distance;
+    way.shift();
+  }
+  return false;
+}
+
+function drawMoving(seconds, now) {
+  const ctx = $("moving").getContext("2d");
+  ctx.clearRect(0, 0, room.w, room.h);
+  const walking = new Map();
+  for (const move of moves) {
+    walking.set(move.person, move);
+    if (advance(move, seconds)) continue;
+    moves.delete(move);
+    move.done();
+  }
+  for (const person of people) {
+    if (person.place !== "moving") continue;
+    const move = walking.get(person);
+    ctx.save();
+    if (person.clip) {          // behind the desk only the upper half shows
+      ctx.beginPath();
+      ctx.rect(0, 0, room.w, person.clip);
+      ctx.clip();
+    }
+    art.drawPerson(ctx, person.look, person.x, person.y,
+      move ? { step: Math.floor(now / (move.sad ? 280 : 130)), sad: move.sad } : {});
+    if (move?.paper) art.drawPaper(ctx, person.x + 4, person.y + 6, move.paper);
+    ctx.restore();
+  }
+  for (const flight of flights) {
+    flight.age += seconds / 0.6;
+    const t = Math.min(1, flight.age), from = flight.from(), to = flight.to();
+    art.drawPaper(ctx, from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t - Math.sin(t * Math.PI) * 8, flight.color);
+    if (t === 1) {
+      flights.delete(flight);
+      flight.done();
+    }
+  }
+  for (const burst of bursts) if (!burst.draw(ctx, seconds)) bursts.delete(burst);
+}
+
+// ---- panels ----------------------------------------------------------------------------------------------------
+
+let panel = null;                   // what the side panel shows: {kind, ...}
+
+function openPanel(what) {
+  panel = what;
+  $("panel-title").textContent = "";
+  $("panel-body").replaceChildren();
+  if ($("panel").open) $("close").focus();
+  else $("panel").showModal();
+  fillPanel();
+}
+
+async function fillPanel() {
+  const what = panel;
+  if (!what) return;
+  const body = make("div");
+  const title = await PANELS[what.kind](body, what).catch(() => {
+    body.append(make("p", "", say("panel.busy")));
+    return $("panel-title").textContent;
+  });
+  if (panel !== what) return;       // closed or replaced in the meantime
+  setText($("panel-title"), title);
+  const old = $("panel-body").firstElementChild, controls = (element) => [...element.querySelectorAll("button, a")];
+  if (old?.isEqualNode(body)) return;
+  const focused = old ? controls(old).indexOf(document.activeElement) : -1;
+  $("panel-body").replaceChildren(body);
+  if (focused >= 0) (controls(body)[focused] ?? $("close")).focus();
+}
+
+function facts(body, rows) {
+  const list = make("dl");
+  for (const [name, value] of rows) list.append(make("dt", "", say(name)), make("dd", "", value));
+  body.append(list);
+}
+
+function section(body, name, rows) {
+  if (name) body.append(make("h3", "", say(name)));
+  if (!rows.length) return body.append(make("p", "", say("panel.nothing")));
+  const list = make("ul");
+  for (const [text, note] of rows) {
+    const item = make("li");
+    item.append(text, make("small", "", note));
+    list.append(item);
+  }
+  body.append(list);
+}
+
+function link(text, what) {
+  const element = button("link", () => openPanel(what));
+  element.textContent = text;
+  element.dataset.opens = what.card ?? what.profile;      // two links with the same text are still not the same
+  return element;
+}
+
+const cardLink = (id, title) => link(title, { kind: "card", card: id });
+
+async function recentActivities(body, profile, sessions = []) {
+  const query = new URLSearchParams([["profile", profile], ...sessions.map((session) => ["session", session])]);
+  const answer = await get(`bot?${query}`).catch(() => null);
+  if (answer) section(body, "panel.recent", answer.activities.map(({ activity, at }) => [say(`activity.${activity}`), clock(at)]));
+  else body.append(make("h3", "", say("panel.recent")), make("p", "", say("panel.busy")));
+}
+
+function helperList(body, { helpers }) {
+  if (helpers.length) section(body, "panel.helpers", helpers.map((helper) => [activityOf(helper), duration(helper.since)]));
+}
+
+const PANELS = {
+  async card(body, { card: id }) {
+    const details = await get(`card?${new URLSearchParams({ id })}`);
+    const card = cardOf(id), job = office.jobs.find((item) => item.card === id);
+    if (card) {
+      const stage = say(`stage.${card.stage}`), rows = [["panel.project", boardOf(card.board).name],
+        ["panel.stage", card.blocked ? `${stage}, ${say("card.blocked")}` : stage], ["panel.who", card.who || say("panel.nobody")]];
+      if (job) rows.push(["panel.doing", activityOf(job)], ["panel.time", duration(job.since)]);
+      facts(body, [...rows, ["panel.returned", say("panel.times", { n: details.returned })]]);
+    }
+    if (details.url) {
+      const line = make("p"), ticket = make("a", "", say("panel.ticket", { ticket: details.ticket }));
+      Object.assign(ticket, { href: details.url, target: "_blank", rel: "noopener noreferrer" });
+      line.append(ticket);
+      body.append(line);
+    }
+    const why = details.reason || (details.gave_up ? say("panel.gaveUp") : "");
+    if (details.question) body.append(make("h3", "", say("panel.question")), make("p", "quote", details.question));
+    if (why) body.append(make("h3", "", say("panel.why")), make("p", "quote", why));
+    if (job) {
+      helperList(body, job);
+      if (job.session) await recentActivities(body, job.profile, [job.session]);
+    }
+    section(body, "panel.timeline", details.timeline.map(({ step, who, at }) =>
+      [who ? `${say(`step.${step}`)} · ${who}` : say(`step.${step}`), clock(at)]));
+    return details.title;
+  },
+
+  async chats(body, { profile }) {
+    const job = jobsOf(profile).find((item) => !item.card);
+    if (!job) return PANELS.team(body, { profile });
+    section(body, "", job.chats.map((chat) => [`${chatName({ source: chat.source })} · ${activityOf(chat)}`, duration(chat.since)]));
+    helperList(body, job);
+    await recentActivities(body, profile, job.chats.map((chat) => chat.session));
+    return `${teams.get(profile).name} · ${chatName(job)}`;
+  },
+
+  async team(body, { profile }) {
+    const jobs = jobsOf(profile).sort((a, b) => b.active - a.active);
+    if (jobs.length)
+      section(body, "panel.jobs", jobs.map((job) => [
+        job.card ? cardLink(job.card, cardOf(job.card)?.title ?? "") : link(chatName(job), { kind: "chats", profile }),
+        `${activityOf(job)} · ${duration(job.since)}`]));
+    else {
+      facts(body, [["panel.doing", activityOf()]]);
+      await recentActivities(body, profile);
+    }
+    return teams.get(profile).name;
+  },
+
+  async questions(body) {
+    if (!office.questions.length) body.append(make("p", "", say("panel.nothing")));
+    for (const { card, title, text, at } of office.questions) {
+      const head = make("h3");
+      head.append(cardLink(card, title));
+      body.append(head, make("p", "quote", text), make("small", "", clock(at)));
+    }
+    return say("panel.questions");
+  },
+
+  async stage(body, { stage }) {
+    const cards = office.cards.filter((card) => card.stage === stage);
+    section(body, "", cards.map((card) => [cardLink(card.id, card.title), boardOf(card.board).name]));
+    return say(`stage.${stage}`);
+  },
+};
+
+// ---- start -----------------------------------------------------------------------------------------------------
+
+/** Mark a card and whoever has it, wherever both are shown. */
+function light(id) {
+  for (const element of $("scene").querySelectorAll("[data-card]"))
+    element.classList.toggle("hot", Boolean(id) && element.dataset.card === id);
+}
+
+function listen() {
+  const scene = $("scene"), under = (event) => light(event.target.closest?.("[data-card]")?.dataset.card);
+  scene.addEventListener("pointerover", under);
+  scene.addEventListener("focusin", under);
+  scene.addEventListener("pointerleave", () => light(""));
+  scene.addEventListener("focusout", () => light(""));
+  for (const id of ["ask", "lead"]) $(id).addEventListener("click", () => openPanel({ kind: "questions" }));
+  $("close").addEventListener("click", () => $("panel").close());
+  $("panel").addEventListener("click", (event) => event.target === $("panel") && $("panel").close());
+  $("panel").addEventListener("close", () => (panel = null));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    if (office) tidy();
+    poll();
+  });
+  let width = innerWidth;
+  addEventListener("resize", () => {
+    if (!office) return;
+    if (innerWidth !== width) tidy();       // a phone also "resizes" when its address bar hides
+    width = innerWidth;
+    render();
+  });
+}
+
+let polling = false, timer = 0;
+
+async function poll() {
+  if (polling || document.hidden) return;
+  polling = true;
+  clearTimeout(timer);
+  const next = await get("state").catch(() => null);
+  polling = false;
+  timer = setTimeout(poll, POLL_MS);
+  if (next) return apply(next);
+  setText($("summary"), say("header.offline"));
+  $("summary").classList.add("bad");
+}
+
+async function start() {
+  const about = await get("text");
+  texts = about.text;
+  language = document.documentElement.lang = about.language;
+  document.title = $("title").textContent = about.title;
+  $("close").setAttribute("aria-label", say("panel.close"));
+  $("summary").textContent = say("header.loading");
+  $("lead").append(make("span"));
+  for (const stage of STAGES) {
+    const column = make("section", "column");
+    column.dataset.stage = stage;
+    column.append(make("h2"), make("div", "papers"));
+    $("wall").append(column);
+  }
+  listen();
+  await poll();
+  requestAnimationFrame(frame);
+}
+
+start();

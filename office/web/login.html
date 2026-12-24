@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="{{language}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<link rel="icon" href="data:,">
+<style>
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1a1423;color:#efe9fb;
+    font:16px/1.5 ui-monospace,Menlo,Consolas,monospace}
+  form{display:grid;gap:12px;width:min(300px,86vw);padding:24px;background:#241c30;border:3px solid #3a2f4b}
+  h1{margin:0;font-size:18px;color:#e8c170}
+  input,button{font:inherit;padding:10px;border:3px solid #6b5c86;border-radius:0;background:#1a1423;color:inherit}
+  button{background:#e8c170;border-color:#e8c170;color:#1a1423;font-weight:bold;cursor:pointer}
+  input:focus-visible,button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+  p{margin:0;min-height:1.5em;color:#ffb3b0}
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <h1>{{title}}</h1>
+  <label for="password">{{password}}</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <button>{{enter}}</button>
+  <p role="alert">{{message}}</p>
+</form>
+</body>
+</html>
