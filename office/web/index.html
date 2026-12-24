@@ -19,11 +19,21 @@
 <main id="scene">
   <canvas id="room" aria-hidden="true"></canvas>
   <section id="wall"></section>
+  <section id="lines" hidden></section>
   <button id="lead" type="button" hidden></button>
   <div id="teams"></div>
   <canvas id="moving" aria-hidden="true"></canvas>
 </main>
 <div id="log" role="log"></div>
+<dialog id="map" aria-labelledby="map-title">
+  <header>
+    <button id="back" type="button"></button>
+    <h2 id="map-title"></h2>
+    <p id="map-summary"></p>
+  </header>
+  <div id="field"><div></div></div>
+  <ul id="legend"></ul>
+</dialog>
 <dialog id="panel" aria-labelledby="panel-title">
   <article>
     <button id="close" type="button">×</button>

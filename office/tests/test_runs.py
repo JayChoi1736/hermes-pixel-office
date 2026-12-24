@@ -1,0 +1,222 @@
+import json
+import shutil
+import sqlite3
+import subprocess
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+from office.config import ConfigError
+from office.demo import fill_runs
+from office.records import MASK
+from office.runs import route
+from office.tests import OfficeCase
+
+PLAN = {"sew": ("Sew", ()), "dye": ("Dye", ("sew",)), "fold": ("Fold", ("sew",)), "fly": ("Fly", ("dye", "fold", "sew")),
+        "check": ("Final check", ())}
+
+
+class RunCase(OfficeCase):
+    settings = {"runs": {"prefix": "run-", "folder": "home/runs", "names": {"named": "Big kite"}}}
+
+    def lines(self):
+        return self.state()["lines"]
+
+    def line(self, name="kite"):
+        return next(line for line in self.lines() if line["name"] == name)
+
+    def shown(self, name="kite"):
+        """title -> what its station shows, without the "[run]" in front."""
+        return {station["title"].split("] ")[-1]: station["state"] for station in self.line(name)["stations"]}
+
+    def state_file(self, text, name="kite"):
+        path = self.folder / "home/runs" / name / "state.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+class Members(RunCase):
+    def test_a_line_has_every_card_once_in_order_with_direct_links_only(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        line = self.line()
+        self.assertEqual((line["id"], line["board"], line["status"], line["final"]), ("shop/kite", "shop", "running", cards["check"]))
+        names = {card: key for key, card in cards.items()}
+        self.assertEqual([(names[s["id"]], s["depth"], [names[card] for card in s["after"]]) for s in line["stations"]],
+                         [("sew", 0, []), ("dye", 1, ["sew"]), ("fold", 1, ["sew"]), ("fly", 2, ["dye", "fold"]), ("check", 3, ["fly"])])
+
+    def test_adopted_cards_belong_to_it_and_archived_later_and_gate_cards_do_not(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        adopted = self.demo.card("shop", "Adopted", "maker", tenant="other")
+        gate = self.demo.card("shop", "Gate", "maker", "blocked", tenant="run-kite")
+        gone = self.demo.card("shop", "Gone", "maker", "archived", tenant="run-kite")
+        later, latest = (self.demo.card("shop", title, "maker", tenant="run-kite") for title in ("Later", "Latest"))
+        for parent, child in ((adopted, "check"), (gate, "fly"), (gate, "check")):
+            self.demo.link(parent, cards[child])
+        self.demo.link(cards["check"], gone)        # what waits for the final check over an archived card waits for it too
+        self.demo.link(gone, later)
+        self.demo.link(later, latest)
+        self.demo.run_file("kite", adopted=[adopted.split("/")[1], gone.split("/")[1], "t_00009999"], gate_id=gate.split("/")[1])
+        self.assertEqual(list(self.shown()), ["Sew", "Adopted", "Dye", "Fold", "Fly", "Final check"])
+
+    def test_without_a_file_the_card_that_all_others_lead_to_is_the_final_check(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        shutil.rmtree(self.folder / "home/runs")
+        self.assertEqual((self.line()["final"], self.line()["title"], len(self.line()["stations"])), (cards["check"], "kite", 5))
+        self.demo.card("shop", "Loose", "maker", tenant="run-kite")
+        self.assertEqual(self.line()["final"], "")
+
+    def test_cards_without_links_and_cards_in_a_circle(self):
+        for name in "ab":
+            self.demo.card("shop", name, "maker", tenant="run-loose")
+        self.assertEqual([(s["depth"], s["after"]) for s in self.line("loose")["stations"]], [(0, []), (0, [])])
+        cards = self.demo.run("shop", "kite", PLAN)
+        self.demo.link(cards["fly"], cards["sew"])
+        self.demo.link(cards["check"], cards["dye"])
+        self.demo.link(cards["dye"], cards["dye"])
+        self.assertEqual(list(self.shown()), ["Sew", "Dye", "Fold", "Fly", "Final check"])
+
+    def test_a_circle_is_opened_at_its_oldest_card(self):
+        self.assertEqual(route(("a", "b", "c"), (("a", "b"), ("b", "c"), ("c", "a"))), {"a": (0, ()), "b": (1, ("a",)), "c": (2, ("b",))})
+
+    def test_a_new_run_appears_and_the_order_stays(self):
+        self.demo.run("shop", "first", PLAN)
+        self.demo.run_file("first", status="stopped")
+        self.clock.sleep(10)
+        self.demo.run("default", "second", PLAN)
+        self.assertEqual([line["id"] for line in self.lines()], ["default/second", "shop/first"])
+        self.clock.sleep(10)
+        self.demo.run("shop", "named", PLAN)
+        self.assertEqual([line["title"] for line in self.lines()], ["second", "Big kite", "first"])
+
+
+class Stations(RunCase):
+    def test_what_a_station_shows_and_where_a_train_is(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+
+        def sew():
+            station = self.line()["stations"][0]
+            return station["state"], station["train"], station["returned"], station["who"]
+
+        self.assertEqual(sew(), ("waiting", False, 0, "Pip"))
+        self.demo.start(cards["sew"], "maker")
+        self.assertEqual(sew(), ("development", True, 0, "Pip"))
+        self.demo.request_review(cards["sew"], "checker")
+        self.assertEqual(sew(), ("review", True, 0, "Moss"))
+        self.demo.start(cards["sew"], "checker", reviewing=True)
+        self.demo.request_changes(cards["sew"], "maker")
+        self.assertEqual(sew(), ("development", True, 1, "Pip"))        # waits for its bot, but it is under way
+        self.demo.start(cards["sew"], "maker")
+        self.demo.complete(cards["sew"])
+        self.assertEqual(sew(), ("done", False, 1, "Pip"))
+
+    def test_a_question_a_hold_and_a_block(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        self.demo.start(cards["sew"], "maker")
+        self.demo.block(cards["sew"], "[QUESTION] Which thread?")
+        self.demo.block(cards["dye"], "[BLOCKED] no dye")
+        self.demo.set(cards["fold"], status="triage")
+        self.assertEqual(self.shown(), {"Sew": "question", "Dye": "blocked", "Fold": "blocked", "Fly": "waiting", "Final check": "waiting"})
+        self.assertEqual([s["train"] for s in self.line()["stations"]], [True, False, False, False, False])
+        self.clock.sleep(1)
+        self.demo.comment(cards["sew"], "[ON HOLD] next week")
+        self.assertEqual(self.shown()["Sew"], "blocked")
+
+    def test_an_old_card_of_a_run_is_still_a_station(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        self.demo.finish_card(cards["sew"], returned=2, ago=5 * 86400)
+        self.assertNotIn("[kite] Sew", [card["title"] for card in self.state()["cards"]])
+        self.assertEqual([(s["state"], s["returned"], s["stage"]) for s in self.line()["stations"][:2]], [("done", 2, "done"), ("waiting", 0, "waiting")])
+
+
+class Files(RunCase):
+    def test_a_stalled_run_and_its_title(self):
+        self.demo.run("shop", "kite", PLAN)
+        self.demo.run("shop", "named", PLAN)
+        for status, shown in (("stalled", "stalled"), ("stopped", "stopped"), ("running", "running"), ("something new", "running")):
+            self.demo.run_file("kite", status=status, title="Kite with sk-" + "demo" * 6)
+            self.assertEqual((self.line()["status"], self.line()["title"]), (shown, f"Kite with {MASK}"))
+        self.demo.run_file("named", title="not used")
+        self.assertEqual(self.line("named")["title"], "Big kite")
+
+    def test_a_missing_half_written_or_wrong_file_breaks_nothing(self):
+        self.demo.run("shop", "kite", PLAN)
+        adopted = self.demo.card("shop", "Adopted", "maker").split("/")[1]
+        self.demo.run_file("kite", adopted=[adopted], status="stalled")
+        whole = (self.folder / "home/runs/kite/state.json").read_text()
+        self.assertEqual((len(self.shown()), self.line()["status"]), (6, "stalled"))
+        self.state_file(whole[:-30])
+        self.assertEqual((len(self.shown()), self.line()["status"]), (6, "stalled"))        # as before, until it is complete
+        for text in ("[]", "null", "7", '{"adopted": {"a": 1}, "status": [], "verify_id": 5, "completed_at": "soon", "board": null}',
+                     '{"adopted": [1, null, ["x"]], "completed_at": true, "status": "stalled ", "gate_id": {}}'):
+            self.state_file(text)
+            self.assertEqual(len(self.state()["lines"]) and len(self.shown()), 5, text)
+        (self.folder / "home/runs/kite/state.json").unlink()
+        self.assertEqual((len(self.shown()), self.line()["status"]), (5, "running"))
+        self.state_file("{")
+        self.assertEqual(len(self.shown()), 5)
+
+    def test_a_file_about_another_board_or_outside_the_folder_is_not_used(self):
+        self.demo.run("shop", "kite", PLAN)
+        self.demo.run_file("kite", board="default", status="stalled")
+        self.assertEqual(self.line()["status"], "running")
+        self.demo.card("shop", "Sly", "maker", tenant="run-../kite")
+        self.state_file(json.dumps({"status": "stalled"}), "../kite")
+        self.assertEqual(self.line("../kite")["status"], "running")
+
+    def test_a_finished_run_stays_for_a_day(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        for card in cards.values():
+            self.demo.finish_card(card)
+        end = int(self.clock())
+        self.assertEqual((self.line()["status"], self.line()["finished"]), ("finished", end))     # before its file says so
+        self.demo.run_file("kite", status="completed", completed_at=end + 60)
+        self.assertEqual(self.line()["finished"], end + 60)
+        self.clock.sleep(86400 + 59)
+        self.assertEqual(len(self.lines()), 1)
+        self.clock.sleep(2)
+        self.assertEqual(self.lines(), [])
+
+
+class Safety(RunCase):
+    def test_a_board_without_tenants_or_a_locked_one_only_has_no_runs(self):
+        self.demo.run("shop", "kite", PLAN)
+        self.demo.run("default", "cake", PLAN)
+        path = self.folder / "home/kanban/boards/shop/kanban.db"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("ALTER TABLE task_links RENAME TO elsewhere")
+        state = self.state()
+        self.assertEqual(([line["name"] for line in state["lines"]], len(state["cards"])), (["cake"], 10))
+        self.assertTrue(all(board["ok"] for board in state["boards"]))
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            db.execute("PRAGMA locking_mode=EXCLUSIVE")
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("BEGIN EXCLUSIVE")
+            self.assertEqual([line["name"] for line in self.lines()], ["cake"])
+
+    def test_without_the_setting_there_are_no_runs(self):
+        self.demo.run("shop", "kite", PLAN)
+        self.assertEqual(len(self.lines()), 1)
+        self.records = type(self.records)(self.configure(), self.clock)
+        self.assertEqual((self.lines(), len(self.state()["cards"])), ([], 5))
+
+    def test_mistakes_in_the_setting_are_named(self):
+        for runs in ({"folder": "runs"}, {"prefix": 1}, {"prefix": "run-", "names": {"kite": ""}}, {"prefix": "run-", "colour": "red"}):
+            with self.assertRaisesRegex(ConfigError, "runs"):
+                self.configure(runs=runs)
+
+    def test_the_invented_runs_are_one_of_each_kind(self):
+        fill_runs(self.demo)
+        self.assertEqual({line["name"]: (line["status"], sum(s["train"] for s in line["stations"])) for line in self.lines()},
+                         {"night-market": ("running", 2), "window-show": ("running", 1), "cake-card": ("finished", 0)})
+        self.assertIn("blocked", self.shown("window-show").values())
+
+
+class Layout(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_nothing_overlaps_in_the_office_or_on_the_map(self):
+        check = subprocess.run(["node", str(Path(__file__).with_name("route_check.mjs"))], capture_output=True, text=True, timeout=120)
+        self.assertRegex(check.stdout + check.stderr, r"\A\d{4,} layouts\n\Z")
+
+
+if __name__ == "__main__":
+    unittest.main()

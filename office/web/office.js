@@ -1,5 +1,7 @@
 // The office page. It polls /state, gives every job a worker, and plays each hand-off that happens while it is open.
 // Card text only ever reaches the page through textContent.
+import * as lines from "./lines.js";
+import { $, button, clock, language, make, say, setText, shortTitle, speak, sync } from "./page.js";
 import * as art from "./scene.js";
 
 const POLL_MS = 2000;
@@ -18,9 +20,7 @@ const DOOR_SECONDS = 0.4;           // between two people who come in through th
 const NEAR = 250;                   // from the wall to a desk, in art pixels; on a phone the others are too far away
 const SOURCES = ["cron", "discord", "slack", "telegram"];
 const still = matchMedia("(prefers-reduced-motion: reduce)");
-const $ = (id) => document.getElementById(id);
 
-let texts = {}, language = "en";
 let office = null;                  // the latest /state
 let room = null;                    // where everything is in this window, in art pixels
 let backdrop = null;                // the empty room, drawn once per layout
@@ -39,51 +39,11 @@ let playing = 0;
 
 // ---- small helpers ---------------------------------------------------------------------------------------------
 
-function say(key, values = {}) {
-  return (texts[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? "");
-}
-
-function make(tag, className = "", text = "") {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text) element.textContent = text;
-  return element;
-}
-
-function button(className, onClick) {
-  const element = make("button", className);
-  element.type = "button";
-  element.addEventListener("click", onClick);
-  return element;
-}
-
 async function get(path) {
   const answer = await fetch(path, { signal: AbortSignal.timeout(10000) });
   if (answer.status === 401) location.assign("/login");
   if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
   return answer.json();
-}
-
-/** Make the children of `container` match `items`, keeping elements (and with them the keyboard focus) alive. */
-function sync(container, items, keyOf, create, update) {
-  const wanted = new Set(items.map(keyOf)), focused = document.activeElement;
-  const old = new Map();
-  for (const child of [...container.children])
-    if (wanted.has(child.dataset.key)) old.set(child.dataset.key, child);
-    else child.remove();
-  let next = container.firstElementChild;
-  for (const item of items) {
-    const key = keyOf(item), element = old.get(key) ?? create(item);
-    element.dataset.key = key;
-    update(element, item);
-    if (element === next) next = next.nextElementSibling;
-    else container.insertBefore(element, next);
-  }
-  if (focused !== document.activeElement && container.contains(focused)) focused.focus({ preventScroll: true });
-}
-
-function setText(element, text) {
-  if (element.textContent !== text) element.textContent = text;
 }
 
 const unit = (value, name) => new Intl.NumberFormat(language, { style: "unit", unit: name, unitDisplay: "short" }).format(value);
@@ -94,19 +54,11 @@ function duration(since) {
   return minutes < 60 ? unit(minutes, "minute") : `${unit(Math.floor(minutes / 60), "hour")} ${unit(minutes % 60, "minute")}`;
 }
 
-function clock(at) {
-  const when = new Date(at * 1000), today = when.toDateString() === new Date().toDateString();
-  return new Intl.DateTimeFormat(language, {
-    hour: "2-digit", minute: "2-digit", ...(today ? {} : { month: "short", day: "numeric" }),
-  }).format(when);
-}
-
 // ---- what the records say --------------------------------------------------------------------------------------
 
 const cardOf = (id) => office.cards.find((card) => card.id === id);
 const boardOf = (slug) => office.boards.find((board) => board.slug === slug);
 const jobsOf = (profile) => office.jobs.filter((job) => job.profile === profile);
-const shortTitle = (title) => title.replace(/^(\[[^\]]*\]\s*)+/, "") || title;
 const shortTicket = (ticket) => (ticket.length > 11 ? `…${ticket.slice(-10)}` : ticket);
 const activityOf = (job) => say(`activity.${job?.activity ?? "idle"}`);
 
@@ -252,7 +204,8 @@ function plan(size, width, narrow, most) {
   const perRow = Math.max(1, Math.floor((columnW - 1) / (art.PAPER.w + 1)));
   const rows = Math.min(4, Math.max(2, Math.ceil(most / perRow)));
   const columnH = 7 + rows * (art.PAPER.h + 1), boardH = 2 + (narrow ? 2 * columnH + 1 : columnH);
-  const wall = boardH + 4 + (narrow ? 20 : 0), door = { x: 6, y: wall - 17 };
+  const stripH = Math.ceil(lines.heightOf(boardW * size, size) / size), strip = stripH && { x: left, y: boardH + 4, w: boardW, h: stripH };
+  const wall = boardH + 4 + (stripH && stripH + 2) + (narrow ? 20 : 0), door = { x: 6, y: wall - 17 };
   const windows = narrow ? Array.from({ length: Math.floor((w - 44) / 24) }, (_, index) => 40 + index * 24) : [];
 
   const perLine = Math.max(1, Math.floor((w - 8) / art.CELL)), cell = Math.min(56, Math.floor((w - 8) / perLine));
@@ -260,7 +213,7 @@ function plan(size, width, narrow, most) {
   const floor = floors.reduce((best, next) => (next.h < best.h ? next : best));
   return {
     size, w, ...floor, wall, door, windows, columns, columnW, columnH, cell, slots: perRow * rows,
-    board: { x: left, y: 2, w: boardW, h: boardH }, x0: Math.floor((w - perLine * cell) / 2), walkY: wall + art.BREAK,
+    board: { x: left, y: 2, w: boardW, h: boardH }, strip, x0: Math.floor((w - perLine * cell) / 2), walkY: wall + art.BREAK,
     catY: wall + art.BREAK + art.PERSON_H - art.CAT.h,
     gate: { x: door.x + 2, y: wall + 1 }, waiting: { x: door.x + 15, y: wall + 1 }, ...furnish(w, wall),
   };
@@ -332,6 +285,7 @@ function layout() {
   $("wall").style.gridTemplateColumns = `repeat(${room.columns}, ${room.columnW * room.size}px)`;
   $("wall").style.gridAutoRows = `${room.columnH * room.size}px`;
   $("wall").style.rowGap = `${room.size}px`;
+  if (room.strip) put($("lines"), room.strip.x, room.strip.y, room.strip.w, room.strip.h);
   put($("lead"), room.waiting.x - 8, room.wall - 6, 24, 23);
   if (old) moveAlong(old);          // last, because people also stand at the columns of the wall
 }
@@ -386,6 +340,8 @@ const standing = (place, stand) => (place === "break" ? room.stands[stand] : pla
 function render() {
   renderHeader();
   layout();
+  lines.renderStrip(room.strip ? room.strip.w * room.size : 0, room.size);
+  lines.renderMap();
   for (const [index, stage] of STAGES.entries()) renderColumn($("wall").children[index], stage);
   sync($("teams"), [...teams.values()], (team) => team.profile, createTeam, updateTeam);
   const lead = leadAtDoor(), count = office.questions.length;
@@ -699,8 +655,9 @@ function play(event, giver) {
 function apply(next) {
   const first = !office;
   office = next;
-  const fresh = newHandoffs(), free = MAX_PLAYS - playing;
+  const fresh = newHandoffs(), free = MAX_PLAYS - playing - lines.riding();
   const chosen = free > 0 ? fresh.slice(-free) : [];
+  lines.follow(office.lines, office.now, new Map(chosen.map(({ card, kind }) => [card, kind])), free - chosen.length);
   // Whoever gives a paper away is found before the new state takes the job off them. After several hand-offs at once
   // the giver may be a bot that was never seen with the card. Then the paper flies.
   const givers = chosen.map(({ card, from }) => people.find((person) => person.job?.card === card && person.profile === from));
@@ -887,6 +844,7 @@ function frame(now) {
     stepCat(seconds);
   } else if (idled) calmDown();
   idled = idling;
+  lines.frame(seconds, tick);
   const growing = growHelpers(seconds);
   if (tick !== drawn || growing) drawSeated(tick);
   drawn = tick;
@@ -1091,9 +1049,9 @@ function helperList(body, { helpers }) {
 const PANELS = {
   async card(body, { card: id }) {
     const details = await get(`card?${new URLSearchParams({ id })}`);
-    const card = cardOf(id), job = office.jobs.find((item) => item.card === id);
+    const recent = cardOf(id), card = recent ?? lines.stationOf(id), job = office.jobs.find((item) => item.card === id);
     if (card) {
-      const stage = say(`stage.${card.stage}`), rows = [["panel.project", boardOf(card.board).name],
+      const stage = say(recent ? `stage.${card.stage}` : "stop.done"), rows = [["panel.project", boardOf(card.board).name],
         ["panel.stage", card.blocked ? `${stage}, ${say("card.blocked")}` : stage], ["panel.who", card.who || say("panel.nobody")]];
       if (job) rows.push(["panel.doing", activityOf(job)], ["panel.time", duration(job.since)]);
       facts(body, [...rows, ["panel.returned", say("panel.times", { n: details.returned })]]);
@@ -1146,6 +1104,16 @@ const PANELS = {
       body.append(head, make("p", "quote", text), make("small", "", clock(at)));
     }
     return say("panel.questions");
+  },
+
+  async runs(body) {
+    section(body, "", lines.others().map((run) => {
+      const line = make("a", "", run.title);
+      line.href = lines.linkTo(run);
+      line.addEventListener("click", () => $("panel").close());
+      return [line, lines.summaryOf(run)];
+    }));
+    return say("run.lines");
   },
 
   async stage(body, { stage }) {
@@ -1204,8 +1172,7 @@ async function poll() {
 
 async function start() {
   const about = await get("text");
-  texts = about.text;
-  language = document.documentElement.lang = about.language;
+  speak(about);
   document.title = $("title").textContent = about.title;
   $("close").setAttribute("aria-label", say("panel.close"));
   $("summary").textContent = say("header.loading");
@@ -1219,7 +1186,12 @@ async function start() {
   }
   listen();
   listenIdle();
+  lines.start({
+    colorOf, lookOf: (profile) => teams.get(profile)?.look ?? art.looksOf(profile),
+    openCard: (card) => openPanel({ kind: "card", card }), openRuns: () => openPanel({ kind: "runs" }),
+  });
   await poll();
+  lines.readAddress();
   requestAnimationFrame(frame);
 }
 

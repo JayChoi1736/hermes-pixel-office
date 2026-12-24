@@ -1,0 +1,164 @@
+"""Runs: chains of cards that share a tenant. The page shows each as a railway line with one station per card.
+
+A run needs nothing but its cards. A folder with <name>/state.json can add what the board does not know: cards of other
+tenants that belong to the run, its final check, and whether it was stopped.
+"""
+from __future__ import annotations
+
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+
+HALTED = ("stalled", "stopped")
+STATE_BYTES = 1_000_000         # a state file is a few kilobytes
+COLUMNS = "id, title, status, assignee, priority, created_at, started_at, completed_at, current_run_id"
+
+
+@lru_cache(maxsize=64)
+def route(cards, links):
+    """Where each card is on the line: {card: (depth, cards it directly waits for)}, in an order that respects `links`.
+
+    `cards` are ids, oldest first, and `links` are (parent, child) pairs. A link that a longer path already implies is
+    left out. Where cards wait for each other in a circle, the oldest goes first and the link that closes the circle is
+    left out.
+    """
+    parents = {card: {parent for parent, child in links if child == card and parent != card} for card in cards}
+    parents = {card: found & parents.keys() for card, found in parents.items()}
+    before, depth, direct, left = {}, {}, {}, list(cards)
+    while left:
+        card = next((card for card in left if parents[card] <= before.keys()), left[0])
+        left.remove(card)
+        known = [parent for parent in before if parent in parents[card]]
+        implied = set().union(*(before[parent] for parent in known))
+        before[card] = implied.union(known)
+        depth[card] = 1 + max((depth[parent] for parent in known), default=-1)
+        direct[card] = tuple(parent for parent in known if parent not in implied)
+    order = {card: number for number, card in enumerate(cards)}
+    return {card: (depth[card], direct[card]) for card in sorted(cards, key=lambda card: (depth[card], order[card]))}
+
+
+class RunFiles:
+    """The state files. One that is only half written counts as its last complete version."""
+
+    def __init__(self, folder):
+        self.folder, self.seen = folder and Path(folder), {}       # name -> (time and size of the file, what it said)
+
+    def read(self, name):
+        if not self.folder or not re.fullmatch(r"\w[\w.-]*", name):
+            return {}
+        try:
+            path = self.folder / name / "state.json"
+            about = path.stat()
+            version = (about.st_mtime_ns, about.st_size)
+            old_version, state = self.seen.get(name, (None, {}))
+            if version == old_version or about.st_size > STATE_BYTES:
+                return state
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            self.seen.pop(name, None)
+            return {}
+        try:
+            found = json.loads(text)
+        except (ValueError, RecursionError):
+            return state
+        self.seen[name] = version, self._checked(found if isinstance(found, dict) else {})
+        return self.seen[name][1]
+
+    @staticmethod
+    def _checked(found):
+        """The fields the office uses, each only if it has the type it should have."""
+        def text(key):
+            return found[key] if isinstance(found.get(key), str) else ""
+
+        adopted, at = found.get("adopted"), found.get("completed_at")
+        return {**{key: text(key) for key in ("board", "status", "title", "verify_id", "gate_id")},
+                "adopted": [card for card in adopted if isinstance(card, str)][:500] if isinstance(adopted, list) else [],
+                "completed_at": at if type(at) in (int, float) and 0 < at < 1e11 else 0}
+
+
+class Runs:
+    def __init__(self, config):
+        self.prefix, self.names, self.files = config.prefix, config.names, RunFiles(config.folder)
+
+    def of_board(self, db, slug, since):
+        """The runs on this board that are not finished, or finished after `since`: rows of tasks with their place."""
+        if not self.prefix:
+            return []
+        tenants = db.execute("SELECT DISTINCT tenant FROM tasks WHERE tenant > ? AND tenant < ? AND status != 'archived' "
+                             "ORDER BY tenant", (self.prefix, self.prefix + "\U0010ffff")).fetchall()
+        found = (self._run(db, slug, row["tenant"], since) for row in tenants)
+        return [run for run in found if run]
+
+    def _run(self, db, slug, tenant, since):
+        name = tenant[len(self.prefix):]
+        state = self.files.read(name)
+        if state and state["board"] not in ("", slug):
+            state = {}
+        if state and state["status"] == "completed" and 0 < state["completed_at"] <= since:
+            return None
+        adopted, final = state.get("adopted", []), state.get("verify_id", "")
+        rows = db.execute(f"SELECT {COLUMNS} FROM tasks WHERE status != 'archived' AND id != ? AND (tenant = ? OR id IN "
+                          f"({self._marks(adopted)})) ORDER BY created_at, rowid",
+                          (state.get("gate_id", ""), tenant, *adopted)).fetchall()
+        cards = {row["id"]: row for row in rows}
+        places = route(tuple(cards), self._links(db, cards))
+        if final in cards:
+            later = self._behind(db, final) - self._ahead(places, final) - {final}
+            if later & cards.keys():
+                cards = {card: row for card, row in cards.items() if card not in later}
+                places = route(tuple(cards), self._links(db, cards))
+        else:
+            final = self._last(places)
+        if not cards:
+            return None
+        done = [row["completed_at"] or 0 for row in cards.values() if row["status"] == "done"]
+        finished = 0
+        if state.get("status") == "completed" or (cards[final]["status"] == "done" if final else len(done) == len(cards)):
+            finished = state.get("completed_at") or (cards[final]["completed_at"] if final else 0) or max(done, default=0)
+            if finished <= since:
+                return None
+        # The final check is the end of the line, also when somebody forgot to link a card to it.
+        order = sorted(places, key=lambda card: card == final)
+        deepest = max(depth for depth, _ in places.values())
+        returned = dict(db.execute(f"SELECT task_id, count(*) FROM task_events WHERE kind != 'heartbeat' AND "
+                                   f"kind = 'changes_requested' AND task_id IN ({self._marks(cards)}) GROUP BY task_id",
+                                   tuple(cards)).fetchall())
+        status = "finished" if finished else state["status"] if state.get("status") in HALTED else "running"
+        return {"name": name, "title": self.names.get(name) or state.get("title") or name, "status": status,
+                "finished": finished, "started": min(row["created_at"] or 0 for row in cards.values()), "final": final,
+                "stations": [{"row": cards[card], "depth": deepest if card == final else places[card][0], "after": places[card][1],
+                              "returned": returned.get(card, 0)} for card in order]}
+
+    @staticmethod
+    def _marks(values):
+        return ",".join("?" * len(values))
+
+    def _links(self, db, cards):
+        rows = db.execute(f"SELECT parent_id, child_id FROM task_links WHERE child_id IN ({self._marks(cards)}) "
+                          "ORDER BY parent_id, child_id", tuple(cards)).fetchall()
+        return tuple((row["parent_id"], row["child_id"]) for row in rows if row["parent_id"] in cards)
+
+    @staticmethod
+    def _behind(db, card):
+        """Everything that waits for this card, also over cards that are not on the line."""
+        return {row["child_id"] for row in db.execute(
+            "WITH RECURSIVE later(child_id) AS (SELECT child_id FROM task_links WHERE parent_id = ? UNION "
+            "SELECT link.child_id FROM task_links link JOIN later ON link.parent_id = later.child_id) "
+            "SELECT child_id FROM later", (card,))}
+
+    @staticmethod
+    def _ahead(places, card):
+        found, left = set(), [card]
+        while left:
+            for parent in places[left.pop()][1]:
+                if parent not in found:
+                    found.add(parent)
+                    left.append(parent)
+        return found
+
+    def _last(self, places):
+        """The card that all others lead to, or nothing. It is the final check of a run without a state file."""
+        waited = {parent for _, direct in places.values() for parent in direct}
+        ends = [card for card in places if card not in waited]
+        return ends[0] if len(ends) == 1 and len(places) > 1 else ""
