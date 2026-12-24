@@ -7,6 +7,13 @@ const MAX_PLAYS = 3;                // hand-offs that may be on their way at the
 const MAX_SEATS = 12;               // workers in one team area; more jobs are behind the "+N" next to the name
 const STAGES = ["waiting", "development", "review", "done"];
 const PAPERS = ["#f2c14e", "#7fc8f8", "#a8e6a1", "#ff9aa2", "#cdb4f6", "#ffb677", "#8fe3d9", "#e6e6a8"];
+// What a bot without work does now and then: how long, and where its people stand. A nap happens at the own desk.
+const BREAKS = {
+  coffee: { seconds: 9, stands: ["coffee"] }, chat: { seconds: 14, stands: ["cooler1", "cooler2"] },
+  plant: { seconds: 8, stands: ["plant"] }, nap: { seconds: 25, stands: [] },
+};
+const CAT_SECONDS = 15;             // how long the cat stays in one place
+const NEAR = 250;                   // from the wall to a desk, in art pixels; on a phone the others are too far away
 const SOURCES = ["cron", "discord", "slack", "telegram"];
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const $ = (id) => document.getElementById(id);
@@ -16,7 +23,9 @@ let office = null;                  // the latest /state
 let room = null;                    // where everything is in this window, in art pixels
 let backdrop = null;                // the empty room, drawn once per layout
 const teams = new Map();            // profile -> {profile, name, look, seats}, in the order of the room
-const people = [];                  // {profile, look, job, seat, sits, place, x, y, errand, helpers, leaving}
+// {profile, look, job, seat, sits, place, x, y, errand, helpers, leaving}, and for a break: rest = what it is, stand = where,
+// until = when it ends, away = "break" from leaving the desk until the return, or "called" when work waits there
+const people = [];
 const colors = new Map();           // board -> colour of its papers
 const seen = new Map();             // board -> newest event this page has dealt with
 const travelling = new Map();       // card -> number of hand-offs that carry it right now
@@ -133,6 +142,7 @@ function join(profile, seat, { atDesk = false, errand = "" } = {}) {
   const person = {
     key: String(nextKey++), profile, look: teams.get(profile).look, job: null, seat, sits: seat,
     place: atDesk ? "desk" : "gate", x: 0, y: 0, errand, helpers: new Map(), leaving: false,
+    rest: "", stand: "", until: 0, away: "",
   };
   people.push(person);
   return person;
@@ -198,17 +208,21 @@ function queue(needs, job) {
   return turn;
 }
 
-/** Everybody goes where they belong: out of the door, to the door with a question, or to their seat. */
+/** Everybody goes where they belong: out of the door, to the door with a question, on their break, or to their seat. */
 function settle(person) {
-  const goalOf = () => (person.leaving ? "gate" : person === leadAtDoor() ? "door" : "desk");
+  const goalOf = () => (person.leaving ? "gate" : person === leadAtDoor() ? "door" : person.stand ? "break" : "desk");
   const there = (goal) => person.place === goal && (goal !== "desk" || person.sits === person.seat);
   if (person.errand || (!person.leaving && there(goalOf()) && !queues.has(person))) return;
   queue([person], async () => {
     const goal = goalOf(), { profile, seat } = person;
     if (person.errand) return;
     if (!there(goal)) {
-      await walk(person, [...wayOut(person), ...(goal === "desk" ? waySeat(profile, seat) : [() => standing(goal)])]);
-      Object.assign(person, { place: goal, sits: seat });
+      if (goal === "break") person.away = "break";
+      const place = () => standing(goal, person.stand);
+      const way = goal === "desk" ? wayHome(person) : [...wayOut(person), () => ({ x: place().x, y: room.walkY }), place];
+      if (!(await walk(person, way, { hurry: person.away === "called" }))) return;
+      Object.assign(person, { place: goal, sits: seat, away: goal === "break" ? "break" : "" });
+      if (goal === "break") person.until = idleClock + BREAKS[person.rest].seconds;
     }
     if (person.leaving && people.includes(person)) people.splice(people.indexOf(person), 1);
     render();
@@ -231,8 +245,29 @@ function plan(size, width, narrow, most) {
   const floor = floors.reduce((best, next) => (next.h < best.h ? next : best));
   return {
     size, w, ...floor, wall, door, windows, columns, columnW, columnH, cell, slots: perRow * rows,
-    board: { x: left, y: 2, w: boardW, h: boardH }, x0: Math.floor((w - perLine * cell) / 2), walkY: wall + 3,
-    gate: { x: door.x + 2, y: wall + 2 }, waiting: { x: door.x + 15, y: wall + 3 },
+    board: { x: left, y: 2, w: boardW, h: boardH }, x0: Math.floor((w - perLine * cell) / 2), walkY: wall + art.BREAK,
+    catY: wall + art.BREAK + 13 - art.CAT.h,
+    gate: { x: door.x + 2, y: wall + 1 }, waiting: { x: door.x + 15, y: wall + 1 }, ...furnish(w, wall),
+  };
+}
+
+/** The things along the wall with equal gaps between them, where people stand beside them, and where the cat rests. */
+function furnish(w, wall) {
+  const start = 38, widths = { coffee: 21, cooler: 26, cushion: 12, plant: 19 };
+  const free = w - start - 2 - Object.values(widths).reduce((sum, width) => sum + width);
+  const gap = Math.max(0, Math.floor(free / 3)), at = {}, naps = {};
+  let x = start;
+  for (const [name, width] of Object.entries(widths)) {
+    at[name] = x;
+    if (gap > 30 && name !== "plant") naps[`after ${name}`] = x + width + Math.floor((gap - art.CAT.w) / 2);
+    x += width + gap;
+  }
+  const y = wall + 1, stand = (x) => ({ x, y });
+  return {
+    furniture: { coffee: at.coffee, cooler: at.cooler + 10, cushion: at.cushion, ...(free < 0 ? {} : { plant: at.plant + 12 }) },
+    stands: { coffee: stand(at.coffee + 12), cooler1: stand(at.cooler), cooler2: stand(at.cooler + 18), plant: stand(at.plant) },
+    naps: { cushion: { x: at.cushion + 1, y: wall + art.BREAK - 2 - art.CAT.h },
+      ...Object.fromEntries(Object.entries(naps).map(([name, x]) => [name, { x, y: wall + art.BREAK - 1 - art.CAT.h }])) },
   };
 }
 
@@ -264,7 +299,9 @@ function layout() {
   }
   next.h = Math.max(next.h, Math.floor((innerHeight - above) / next.size));      // floor down to the edge
   if (JSON.stringify(next) === JSON.stringify(room)) return;
+  const old = room;
   room = next;
+  if (old) moveAlong(old);
   document.documentElement.style.setProperty("--u", `${room.size}px`);
   scene.style.height = `${room.h * room.size}px`;
   for (const canvas of [$("room"), $("moving")]) {
@@ -284,6 +321,21 @@ function layout() {
   put($("lead"), room.waiting.x - 8, room.wall - 6, 24, 23);
 }
 
+/** Whoever is walking moves with the floor. If the desks around them went elsewhere, they go on from their next corner. */
+function moveAlong(old) {
+  const desksMoved = Object.entries(old.areas).some(([profile, { column, y }]) =>
+    room.areas[profile]?.column !== column || room.areas[profile].y - room.wall !== y - old.wall);
+  const resized = room.w !== old.w, ways = new Map([...moves, catMove].map(({ person, way }) => [person, way]));
+  for (const person of [...people, cat]) {
+    person.y += room.wall - old.wall;
+    const next = ways.get(person)?.[0]?.();
+    if (!next && resized) person.y = room.walkY;      // about to leave: the things along the wall are elsewhere now
+    if (!next) continue;
+    const crooked = next.x !== person.x && next.y !== person.y;
+    if (resized || crooked || (desksMoved && person.y > room.catY)) Object.assign(person, next);
+  }
+}
+
 function put(element, x, y, w, h) {
   Object.assign(element.style, {
     left: `${x * room.size}px`, top: `${y * room.size}px`, width: `${w * room.size}px`, height: `${h * room.size}px`,
@@ -298,7 +350,7 @@ function spotOf(profile, seat = 0) {
   return { x, y, desk, sitX: desk + 12, sitY: y + art.HEAD, gapX: x - 4, top: y + art.DESK_TOP };
 }
 
-const standing = (place) => (place === "door" ? room.waiting : room.gate);
+const standing = (place, stand) => (place === "break" ? room.stands[stand] : place === "door" ? room.waiting : room.gate);
 
 // ---- drawing the page ------------------------------------------------------------------------------------------
 
@@ -399,6 +451,13 @@ function createSeat(person) {
   return seat;
 }
 
+/** The line under a desk without a card. */
+function whereabouts({ job, place, away }) {
+  if (job) return job.card ? "" : chatName(job);
+  if (place === "door") return say("team.atDoor");
+  return away ? say("team.onBreak") : "";
+}
+
 function updateSeat(seat, person) {
   const { job, profile } = person, area = room.areas[profile], spot = spotOf(profile, person.seat);
   const card = job?.card && cardOf(job.card), [worker, paper] = seat.children;
@@ -411,7 +470,7 @@ function updateSeat(seat, person) {
   setText(bubble, activityOf(job));
   setText(ticket, card ? card.ticket : "");
   if (card) setText(title, shortTitle(card.title));
-  else setText(title, job && !job.card ? chatName(job) : person.place === "door" ? say("team.atDoor") : "");
+  else setText(title, whereabouts(person));
   worker.setAttribute("aria-label", `${ticket.textContent} ${title.textContent || teams.get(profile).name}. ${bubble.textContent}`.trim());
   paper.hidden = !card;
   if (card) updatePaper(paper, card, travelling.has(card.id));
@@ -436,29 +495,47 @@ function waySeat(profile, seat) {
   }];
 }
 
+/** Somebody whose break ended on the way may still be between the own seat and the gap beside it. */
+function behindDesk({ place, x, y }, { gapX, sitX, sitY }) {
+  return place === "moving" && y === sitY && x > gapX && x <= sitX;
+}
+
 function wayOut(person) {
-  if (person.place === "desk") return [gapBeside(person.profile, person.sits, true), gapTop(person.profile, person.sits)];
+  if (person.place === "desk" || behindDesk(person, spotOf(person.profile, person.sits)))
+    return [gapBeside(person.profile, person.sits, true), gapTop(person.profile, person.sits)];
   return [() => ({ x: person.x, y: room.walkY })];
 }
 
-function walk(person, way, { paper = null, sad = false } = {}) {
-  const spot = spotOf(person.profile, person.sits);
-  if (person.place === "desk") Object.assign(person, { x: spot.sitX, y: spot.sitY });
-  else if (person.place !== "moving") Object.assign(person, standing(person.place));
-  Object.assign(person, { place: "moving", clip: 0 });
-  render();
-  const points = way.map((point) => point());
-  if (still.matches) {
-    Object.assign(person, points.at(-1), { clip: 0 });
-    return Promise.resolve();
-  }
-  let length = 0, from = person;
-  for (const point of points) {
+function wayHome(person) {
+  const spot = spotOf(person.profile, person.seat), way = waySeat(person.profile, person.seat);
+  if (behindDesk(person, spot)) return way.slice(2);
+  if (person.place === "moving" && person.x === spot.gapX && person.y > room.walkY) return way.slice(1);
+  return [...wayOut(person), ...way];
+}
+
+function lengthOf(from, way) {
+  let length = 0;
+  for (const point of way.map((step) => step())) {
     length += Math.hypot(point.x - from.x, point.y - from.y);
     from = point;
   }
-  const speed = Math.max(45, length / 5) * (sad ? 0.55 : 1);
-  return new Promise((done) => moves.add({ person, way: [...way], speed, paper, sad, done }));
+  return length;
+}
+
+/** Resolves to true at the end of the way, or to false when somebody stopped it. */
+function walk(person, way, { paper = null, sad = false, hurry = false } = {}) {
+  const spot = spotOf(person.profile, person.sits);
+  if (person.place === "desk") Object.assign(person, { x: spot.sitX, y: spot.sitY });
+  else if (person.place !== "moving") Object.assign(person, standing(person.place, person.stand));
+  Object.assign(person, { place: "moving", clip: 0 });
+  render();
+  if (still.matches) {
+    Object.assign(person, way.at(-1)(), { clip: 0 });
+    return Promise.resolve(true);
+  }
+  const length = lengthOf(person, way);
+  const speed = hurry ? Math.max(90, length) : Math.max(45, length / 5) * (sad ? 0.55 : 1);     // in a hurry: one second
+  return new Promise((done) => moves.add({ person, way: [...way], speed, paper, pace: hurry ? 60 : sad ? 280 : 130, sad, done }));
 }
 
 function fly(from, to, color) {
@@ -537,10 +614,14 @@ function newHandoffs() {
 }
 
 function play(event, giver) {
-  // Everybody is chosen here, once: the jobs may change while the paper is on its way.
+  // Everybody is chosen here, once: the jobs may change while the paper is on its way. Work ends their break.
   let taker;
   if (event.kind === "changes_requested" && teams.has(event.to))
     taker = workerAt(event.card, event.to) ?? restingOf(event.to) ?? join(event.to, undefined, { errand: event.card });
+  for (const person of [giver, taker].filter(Boolean)) {
+    callBack(person);
+    if (person.away) settle(person);
+  }
   const [from, to] = [event.from, event.to].map((profile) => teams.get(profile)?.name ?? profile);
   playing++;
   travelling.set(event.card, (travelling.get(event.card) ?? 0) + 1);
@@ -570,25 +651,188 @@ function apply(next) {
     const lead = leadAtDoor();
     if (lead) lead.place = "door";
   }
+  for (const person of people) if (!withoutWork(person)) callBack(person);
   chosen.forEach((event, index) => play(event, givers[index]));
   render();
   for (const person of [...people]) settle(person);
   fillPanel();
 }
 
+// ---- idle life -------------------------------------------------------------------------------------------------
+// What bots without work and the cat do. None of it comes from a record, so none of it may look like work.
+
+const REMEMBERED = "pixel-office-idle-life";
+const dice = random(new URLSearchParams(location.search).get("seed") ?? Date.now());
+const kinds = new Bag(Object.keys(BREAKS)), places = new Bag(["nap", "desk"]);
+const cat = { at: { nap: "cushion" }, goal: null, x: 0, y: 0, left: false, until: 5 };
+const catMove = { person: cat, way: [], speed: 0 };
+let lively = true;                  // the switch in the header
+let idleClock = 0;                  // seconds that this page was open and visible
+let nextBreak = 3;
+
+/** Numbers from 0 to 1 that are the same for the same seed. */
+function random(seed) {
+  let state = Number(seed) | 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+function shuffled(items) {
+  return items.map((item) => [dice(), item]).sort(([a], [b]) => a - b).map(([, item]) => item);
+}
+
+/** Gives out everything once in a random order before anything comes again. What is not possible now is left out. */
+function Bag(items) {
+  let left = [];
+  this.draw = (possible) => {
+    if (!left.some(possible)) left = shuffled(items);
+    const index = left.findIndex(possible);
+    return index < 0 ? undefined : left.splice(index, 1)[0];
+  };
+}
+
+const withoutWork = (person) => !person.job && !person.errand && !person.leaving && person !== leadAtDoor();
+const isNear = (profile, seat) => spotOf(profile, seat).y - room.wall < NEAR;
+const onBreak = (person) => person.rest || person.away === "break";
+
+/** Work ends a break: the next settle() is a run to the desk. */
+function callBack(person) {
+  if (!onBreak(person)) return;
+  endBreak(person);
+  if (person.away) person.away = "called";
+}
+
+/** Stops a break wherever it has got to. The next settle() brings the person home from there. */
+function endBreak(person) {
+  const move = person.away && [...moves].find((item) => item.person === person);
+  if (move) {
+    moves.delete(move);
+    move.done(false);
+  }
+  if (person.place === "break") Object.assign(person, standing("break", person.stand), { place: "moving" });
+  Object.assign(person, { rest: "", stand: "" });
+}
+
+function startBreak() {
+  const free = shuffled(people.filter((person) => withoutWork(person) && person.place === "desk" && !person.rest && !queues.has(person)));
+  const near = free.filter((person) => isNear(person.profile, person.seat));
+  const kind = kinds.draw((name) => {
+    const { stands } = BREAKS[name];
+    if (name === "plant" && !room.furniture.plant) return false;
+    return stands.length ? near.length >= stands.length && stands.every((stand) => !people.some((person) => person.stand === stand))
+      : free.length > 0;
+  });
+  if (!kind) return;
+  const { seconds, stands } = BREAKS[kind];
+  if (!stands.length) return Object.assign(free[0], { rest: kind, until: idleClock + seconds });
+  stands.forEach((stand, index) => {
+    Object.assign(near[index], { rest: kind, stand, until: Infinity });
+    settle(near[index]);
+  });
+  poll();         // and from now on more often
+}
+
+function stepBreaks() {
+  for (const person of people) {
+    if (!person.rest) continue;
+    const other = people.find((item) => item !== person && item.rest === "chat"), alone = person.rest === "chat" && !other;
+    if (person.rest === "chat" && other?.place === "moving") person.until = idleClock + BREAKS.chat.seconds;      // wait
+    if (idleClock < person.until && !alone) continue;
+    endBreak(person);
+    settle(person);
+  }
+  if (idleClock < nextBreak) return;
+  nextBreak = idleClock + 5 + dice() * 6;
+  startBreak();
+}
+
+const atWork = (profile, seat) => people.find((person) => person.profile === profile && person.place === "desk"
+  && person.sits === seat && person.job && person.job.activity !== "quiet");
+
+/** From the free floor to a place of the cat. It climbs a desk from the gap beside it and lies down on the keyboard. */
+function catWay({ nap, profile, seat }) {
+  if (nap) return [() => ({ x: napSpot(nap).x, y: room.catY }), () => napSpot(nap)];
+  const gap = () => spotOf(profile, seat).gapX - 1, top = () => spotOf(profile, seat).top - art.CAT.h;
+  return [() => ({ x: gap(), y: room.catY }), () => ({ x: gap(), y: top() }), () => ({ x: spotOf(profile, seat).desk + 11, y: top() })];
+}
+const napSpot = (nap) => room.naps[nap] ?? room.naps.cushion;
+
+function stepCat(seconds) {
+  if (cat.goal) {
+    const { x } = cat;
+    if (advance(catMove, seconds)) {
+      if (cat.x !== x) cat.left = cat.x < x;
+      return;
+    }
+    Object.assign(cat, { at: cat.goal, goal: null, until: idleClock + CAT_SECONDS });
+    drawn = -1;
+  }
+  const { profile, seat, nap } = cat.at;
+  if (idleClock < cat.until && (nap || atWork(profile, seat))) return;
+  const desks = people.filter((person) => atWork(person.profile, person.sits) === person && !person.helpers.size
+    && isNear(person.profile, person.sits) && !(person.profile === profile && person.sits === seat));
+  const naps = Object.keys(room.naps).filter((name) => name !== nap);
+  const kind = places.draw((name) => (name === "desk" ? desks : naps).length > 0);
+  cat.until = idleClock + CAT_SECONDS;
+  if (!kind) return;
+  const desk = shuffled(desks)[0], goal = kind === "desk" ? { profile: desk.profile, seat: desk.sits } : { nap: shuffled(naps)[0] };
+  const start = catWay(cat.at), way = [...start.slice(0, -1).reverse(), ...catWay(goal)];
+  Object.assign(cat, start.at(-1)(), { goal });
+  Object.assign(catMove, { way, speed: Math.max(28, lengthOf(cat, way) / 12) });
+  drawn = -1;
+}
+
+/** Everybody back to their desk at once: the switch is off, or the system asks for less motion. */
+function calmDown() {
+  for (const person of people)
+    if (onBreak(person)) {
+      endBreak(person);
+      settle(person);
+    }
+  Object.assign(cat, { at: { nap: "cushion" }, goal: null, until: idleClock + CAT_SECONDS });
+  catMove.way = [];
+  drawn = -1;
+}
+
+function listenIdle() {
+  const box = $("idle");
+  try {
+    lively = localStorage.getItem(REMEMBERED) !== "off";
+  } catch { /* a browser without storage forgets the choice */ }
+  box.checked = lively;
+  box.addEventListener("change", () => {
+    lively = box.checked;
+    try {
+      localStorage.setItem(REMEMBERED, lively ? "on" : "off");
+    } catch { /* as above */ }
+  });
+}
+
 // ---- animation -------------------------------------------------------------------------------------------------
 
-let last = 0, drawn = -1, movingDrawn = false;
+let last = 0, drawn = -1, movingDrawn = false, idled = false;
 
 function frame(now) {
   requestAnimationFrame(frame);
   if (!room) return;
-  const seconds = Math.min(0.1, (now - last) / 1000), tick = still.matches ? 0 : Math.floor(now / 130);
+  // With reduced motion everything that is on its way arrives in this frame.
+  const seconds = still.matches ? Infinity : Math.min(0.1, (now - last) / 1000), tick = still.matches ? 0 : Math.floor(now / 130);
   last = now;
+  const idling = lively && !still.matches;
+  if (idling) {
+    idleClock += seconds;
+    stepBreaks();
+    stepCat(seconds);
+  } else if (idled) calmDown();
+  idled = idling;
   const growing = growHelpers(seconds);
   if (tick !== drawn || growing) drawSeated(tick);
   drawn = tick;
-  const moving = moves.size || flights.size || bursts.size || people.some((person) => person.place === "moving");
+  const moving = moves.size || flights.size || bursts.size || cat.goal || people.some((person) => person.place === "moving");
   if (moving || movingDrawn) drawMoving(seconds, now);
   movingDrawn = Boolean(moving);
 }
@@ -619,7 +863,8 @@ function drawSeated(tick) {
         const activity = sitting.job?.activity ?? "idle", awake = !["idle", "quiet"].includes(activity);
         const beat = tick + Number(sitting.key);
         art.drawPerson(ctx, sitting.look, spot.sitX, spot.sitY + (awake && beat % 8 < 4 ? 1 : 0),
-          { hands: ["run", "write"].includes(activity) && beat % 2 });
+          { hands: ["run", "write"].includes(activity) && beat % 2, nap: sitting.rest === "nap" });
+        if (sitting.rest === "nap") art.drawZs(ctx, spot.sitX, spot.sitY, beat);
       }
       const helpers = [...(owner?.helpers.values() ?? [])];
       helpers.slice(0, 2).forEach((helper, index) =>
@@ -629,7 +874,17 @@ function drawSeated(tick) {
     }
   }
   for (const person of people)
-    if (person.place === "door") art.drawPerson(ctx, person.look, room.waiting.x, room.waiting.y);
+    if (person.place === "door" || person.place === "break") {
+      const { x, y } = standing(person.place, person.stand);
+      art.drawPerson(ctx, person.look, x, y);
+      art.HOLDS[person.rest]?.(ctx, x, y, tick);
+    }
+  if (people.filter((person) => person.place === "break" && person.rest === "chat").length === 2)
+    art.drawTalk(ctx, room.furniture.cooler, room.walkY - 1, tick);
+  if (lively && !cat.goal) {
+    const { x, y } = catWay(cat.at).at(-1)();
+    art.drawCat(ctx, x, y, { left: cat.left, nap: cat.at.nap === "cushion", tail: tick % 32 < 4 });
+  }
 }
 
 /** One step along the way. Returns false at its end. */
@@ -658,7 +913,7 @@ function drawMoving(seconds, now) {
     walking.set(move.person, move);
     if (advance(move, seconds)) continue;
     moves.delete(move);
-    move.done();
+    move.done(true);
   }
   for (const person of people) {
     if (person.place !== "moving") continue;
@@ -670,10 +925,11 @@ function drawMoving(seconds, now) {
       ctx.clip();
     }
     art.drawPerson(ctx, person.look, person.x, person.y,
-      move ? { step: Math.floor(now / (move.sad ? 280 : 130)), sad: move.sad } : {});
+      move ? { step: Math.floor(now / move.pace), sad: move.sad } : {});
     if (move?.paper) art.drawPaper(ctx, person.x + 4, person.y + 6, move.paper);
     ctx.restore();
   }
+  if (cat.goal) art.drawCat(ctx, cat.x, cat.y, { left: cat.left, step: Math.floor(now / 140) });
   for (const flight of flights) {
     flight.age += seconds / 0.6;
     const t = Math.min(1, flight.age), from = flight.from(), to = flight.to();
@@ -861,7 +1117,8 @@ async function poll() {
   clearTimeout(timer);
   const next = await get("state").catch(() => null);
   polling = false;
-  timer = setTimeout(poll, POLL_MS);
+  // Somebody on a break needs time to walk back, so the page looks more often for new work.
+  timer = setTimeout(poll, people.some((person) => person.away) ? POLL_MS / 2 : POLL_MS);
   if (next) return apply(next);
   setText($("summary"), say("header.offline"));
   $("summary").classList.add("bad");
@@ -874,6 +1131,7 @@ async function start() {
   document.title = $("title").textContent = about.title;
   $("close").setAttribute("aria-label", say("panel.close"));
   $("summary").textContent = say("header.loading");
+  $("idle").after(say("header.idle"));
   $("lead").append(make("span"));
   for (const stage of STAGES) {
     const column = make("section", "column");
@@ -882,6 +1140,7 @@ async function start() {
     $("wall").append(column);
   }
   listen();
+  listenIdle();
   await poll();
   requestAnimationFrame(frame);
 }

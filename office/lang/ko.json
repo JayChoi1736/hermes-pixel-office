@@ -15,6 +15,7 @@
   "activity.write": "코드 쓰는 중",
   "card.blocked": "막힘",
   "card.label": "{title}. {project}. {stage}.",
+  "header.idle": "쉬는 모습",
   "header.loading": "사무실 여는 중",
   "header.offline": "사무실 서버가 답하지 않습니다. 다시 시도하는 중입니다.",
   "header.questions": "답을 기다리는 질문 {n}",
@@ -69,5 +70,6 @@
   "step.unblocked": "막힘 풀림",
   "team.atDoor": "문 앞에 있음",
   "team.jobs": "작업 {n}건",
-  "team.more": "{name}: 작업 {n}건 더 보기"
+  "team.more": "{name}: 작업 {n}건 더 보기",
+  "team.onBreak": "잠깐 쉬러 감"
 }
