@@ -90,11 +90,14 @@ canvas{position:absolute;left:0;top:0;image-rendering:pixelated}
 .line .title{display:block}
 .line .state{display:flex;gap:.8em;white-space:nowrap}
 .line .state>:first-child{overflow:hidden;text-overflow:ellipsis}
-.narrow .line{grid-template:var(--text) 1fr var(--text)/minmax(0,1fr) fit-content(62%);column-gap:10px}
-.narrow .line .count{grid-area:1/2;padding-left:0}
-.narrow .line .track{grid-area:2/1/3/3}
-.narrow .line .title{grid-area:3/1;padding-left:0}
-.narrow .line .state{grid-area:3/2;padding-left:0}
+/* It is there as a whole or, without the room for it, not at all: then it wraps to a second line that is cut off. */
+.line .also{display:flex;flex:1 1 0;flex-wrap:wrap;min-width:0;height:var(--text);overflow:hidden}
+.line .also::before{content:"";height:100%}
+.line .also:empty{display:none}
+.narrow .line{display:flex;flex-wrap:wrap;align-content:center;column-gap:10px}
+.narrow .line .name,.narrow .line .title{flex:1 1 0}
+.narrow .line .count,.narrow .line .state{flex:none;max-width:62%;padding-left:0}
+.narrow .line .title{padding-left:0}
 #lines .more{height:calc(var(--text) + 2*var(--v));color:var(--gold);font-weight:bold}
 .returned{flex:none;padding:0 .5em;background:#7a2438;color:#ffd3dc;font-weight:bold}
 .returned:empty{display:none}

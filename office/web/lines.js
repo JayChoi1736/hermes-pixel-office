@@ -11,6 +11,7 @@ const SECONDS = { go: 2.6, finish: 2.6, leave: 2.6, back: 1.8 };        // for a
 const LEAVES_UNTIL = 0.6;           // a train without a next card fades out on this part of its way
 const STATES = ["done", "development", "review", "blocked", "waiting"];
 const STUCK = ["question", "blocked"];
+const EDGE = 2;                     // the golden line above the strip, in CSS pixels
 const BURST = { w: 100, h: 70 };    // room for the confetti, in art pixels
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -154,7 +155,7 @@ class Track {
     this.box.style.setProperty("--v", `${v}px`);
     this.box.style.width = `${w}px`;
     this.box.style.height = `${h}px`;
-    Object.assign(this.rails, { width: Math.ceil(w / v), height: Math.ceil(h / v) });
+    Object.assign(this.rails, { width: Math.floor(w / v), height: Math.ceil(h / v) });
     Object.assign(this.rails.style, { width: `${this.rails.width * v}px`, height: `${this.rails.height * v}px` });
     const ctx = this.rails.getContext("2d"), end = scaled(spots.get(FLAG));
     drawTracks(ctx, lines.map(({ points }) => points), new Set(lines.filter(({ passed }) => passed).map(({ points }) => points)));
@@ -237,10 +238,10 @@ function planStrip(width, u) {
     return { run, layout, h: 2 * v + (narrow ? 2 * text + layout.h : Math.max(2 * text, layout.h)) };
   });
   const more = others().length ? text + 2 * v : 0;
-  return { narrow, v, text, pad, name, now, lines, h: lines.reduce((sum, { h }) => sum + h, more) };
+  return { narrow, v, text, pad, name, now, lines, h: lines.reduce((sum, { h }) => sum + h, EDGE + more) };
 }
 
-export const heightOf = (width, u) => planStrip(width, u).h;
+export const heightOf = (width, u) => (runs.length ? planStrip(width, u).h : 0);
 
 export function renderStrip(width, u) {
   const plan = planStrip(width, u), box = $("lines"), hidden = others().length;
@@ -250,7 +251,7 @@ export function renderStrip(width, u) {
     box.style.setProperty(`--${name}`, `${value}px`);
   sync(box, [...plan.lines, ...(hidden ? [{ more: hidden }] : [])], ({ run }) => run?.id ?? "more",
     ({ run }) => (run ? createLine() : button("more", () => hooks.openRuns())), (element, { run, layout, h, more }) => {
-      if (run) return updateLine(element, run, layout, h);
+      if (run) return updateLine(element, run, layout, h, plan.narrow);
       setText(element, `+${more}`);
       element.setAttribute("aria-label", say("run.more", { n: more }));
     });
@@ -264,16 +265,16 @@ function createLine() {
     else location.hash = linkTo({ id: line.dataset.key });
   });
   line.append(make("span", "name"), make("span", "count"), make("span", "track"), make("span", "title"), make("span", "state"));
-  line.lastElementChild.append(make("span"), make("span", "returned"));
+  line.lastElementChild.append(make("span"), make("span", "returned"), make("span", "also"));
   return line;
 }
 
-function updateLine(line, run, layout, h) {
+function updateLine(line, run, layout, h, narrow) {
   if (!tracks.has(run.id)) tracks.set(run.id, new Track(line.querySelector(".track")));
   const [name, count, , title, state] = line.children, { card, more } = currentOf(run);
-  const words = run.finished ? [say("run.finished"), clock(run.finished), ""]
-    : [shortTitle(card.title), card.state === "waiting" ? say("run.next") : stateText(card) + (more ? ` · ${say("run.also", { n: more })}` : ""),
-      returnedText(card)];
+  const words = run.finished ? [say("run.finished"), clock(run.finished)]
+    : [shortTitle(card.title), card.state === "waiting" ? say("run.next") : stateText(card)];
+  const also = more && !run.finished ? say("run.also", { n: more }) : "";
   line.style.height = `${h}px`;
   line.style.setProperty("--paper", hooks.colorOf(run.board));
   line.classList.toggle("halted", ["stalled", "stopped"].includes(run.status));
@@ -282,9 +283,10 @@ function updateLine(line, run, layout, h) {
   setText(title, words[0]);
   title.title = run.finished ? "" : shortTitle(card.title);
   state.className = `state ${run.finished ? "done" : card.state}`;
-  setText(state.firstElementChild, words[1]);
-  setText(state.lastElementChild, words[2] && `↩${card.returned}`);
-  line.setAttribute("aria-label", say("run.open", { name: sentence(run.title, summaryOf(run), ...words) }));
+  [words[1], !run.finished && card.returned ? `↩${card.returned}` : "", narrow ? "" : also]
+    .forEach((text, index) => setText(state.children[index], text));
+  const returned = run.finished ? "" : returnedText(card);
+  line.setAttribute("aria-label", say("run.open", { name: sentence(run.title, summaryOf(run), ...words, returned, also) }));
   tracks.get(run.id).show(run, layout, () => make("i"), (stop, station, { x, y }) => {
     Object.assign(stop.style, { left: `${x}px`, top: `${y}px` });
     stop.dataset.card = station.id;
