@@ -41,7 +41,7 @@ let playing = 0;
 
 async function get(path) {
   const answer = await fetch(path, { signal: AbortSignal.timeout(10000) });
-  if (answer.status === 401) location.assign("/login");
+  if (answer.status === 401) location.assign(`/login${location.hash}`);
   if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
   return answer.json();
 }
@@ -1052,7 +1052,7 @@ const PANELS = {
     const details = await get(`card?${new URLSearchParams({ id })}`);
     const recent = cardOf(id), card = recent ?? lines.stationOf(id), job = office.jobs.find((item) => item.card === id);
     if (card) {
-      const stage = say(recent ? `stage.${card.stage}` : "stop.done"), rows = [["panel.project", boardOf(card.board).name],
+      const stage = say(!recent && card.stage === "done" ? "stop.done" : `stage.${card.stage}`), rows = [["panel.project", boardOf(card.board).name],
         ["panel.stage", card.blocked ? `${stage}, ${say("card.blocked")}` : stage], ["panel.who", card.who || say("panel.nobody")]];
       if (job) rows.push(["panel.doing", activityOf(job)], ["panel.time", duration(job.since)]);
       facts(body, [...rows, ["panel.returned", say("panel.times", { n: details.returned })]]);

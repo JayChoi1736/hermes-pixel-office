@@ -48,9 +48,11 @@ const { speak } = await import(new URL("page.js", web)), lines = await import(ne
 speak({ language: "en", text: JSON.parse(readFileSync(new URL("../lang/en.json", import.meta.url), "utf8")) });
 lines.start({ colorOf: () => "#ffffff", lookOf: () => ({}), openCard() {}, openRuns() {} });
 
+const MOST = 3;                 // animations at once, as in office.js
 let tick = 0;
 const shown = JSON.parse(readFileSync(0, "utf8")).map(({ state, played }) => {
-  lines.follow(state.lines, state.now, new Map(Object.entries(played)), 3, new Set());
+  const kinds = new Map(Object.entries(played));
+  lines.follow(state.lines, state.now, kinds, Math.max(0, MOST - kinds.size - lines.riding(new Set())), new Set());
   lines.renderStrip(1200, 4);
   const places = new Map(), rows = document.getElementById("lines").children.filter(({ dataset }) => dataset.key !== "more");
   const trainsOf = (row) => row.querySelector(".trains").children;

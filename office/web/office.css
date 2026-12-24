@@ -122,7 +122,7 @@ i.blocked,.blocked>i,i.question,.question>i{background:#e0241b!important}
 
 #map{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#241c33;color:var(--ink)}
 #map[open]{display:flex;flex-direction:column}
-#map-title{margin:0;font-size:17px}
+#map-title{min-width:0;margin:0;font-size:17px;overflow-wrap:anywhere}
 #map-summary{margin:0;color:var(--dim)}
 #back{padding:3px 10px;border:2px solid #6b5c86;background:none}
 #field{flex:1;min-height:0;overflow:hidden auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding-bottom:12px}
@@ -139,10 +139,12 @@ i.blocked,.blocked>i,i.question,.question>i{background:#e0241b!important}
 .stop:hover .title{text-decoration:underline}
 .stop.beside{text-align:left}
 .stop.beside>i{margin:0}
-.stop.beside>.label{position:absolute;right:0;top:50%;padding:0;transform:translateY(-50%)}
-.stop.beside .title{-webkit-line-clamp:2}
-.stop.beside .state{display:inline-block;margin-right:.7em;vertical-align:bottom}
-.stop.beside .who{max-width:50%}
+.stop.beside>.label{position:absolute;right:0;top:50%;display:grid;grid-template-columns:auto auto 1fr;padding:0;transform:translateY(-50%)}
+.stop.beside .title{grid-column:1/-1;-webkit-line-clamp:2}
+/* The number of returns stays whole, and a long name gives way. */
+.stop.beside .state,.stop.beside .returned{margin-right:.7em}
+.stop.beside .returned{grid-area:2/2}
+.stop.beside .who{grid-area:2/3;max-width:none;margin:0}
 .trains canvas{cursor:pointer}
 #legend{display:flex;flex-wrap:wrap;gap:4px 22px;margin:0;padding:10px 14px;border-top:2px solid #3a2f4b;background:#1a1423;list-style:none}
 #legend li{display:flex;align-items:center;gap:8px}

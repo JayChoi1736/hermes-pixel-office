@@ -152,6 +152,8 @@ class Files(RunCase):
             self.assertEqual((self.line()["status"], self.line()["title"]), (shown, f"Kite with {MASK}"))
         self.demo.run_file("named", title="not used")
         self.assertEqual(self.line("named")["title"], "Big kite")
+        self.demo.run_file("kite", title="  ")
+        self.assertEqual(self.line()["title"], "kite")
 
     def test_a_missing_half_written_or_wrong_file_breaks_nothing(self):
         self.demo.run("shop", "kite", PLAN)
@@ -193,6 +195,21 @@ class Files(RunCase):
         self.assertEqual((self.line()["status"], self.line()["final"]), ("running", ""))
         self.demo.run_file("kite", status="completed")
         self.assertEqual(self.line()["status"], "finished")
+
+    def test_a_file_cannot_end_a_run_before_the_final_check_on_its_line_is_done(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        self.demo.start(cards["check"], "checker", reviewing=True)
+        self.demo.run_file("kite", status="completed", completed_at=int(self.clock()))
+        self.assertEqual(self.line()["status"], "running")
+        self.demo.complete(cards["check"])
+        self.assertEqual(self.line()["status"], "finished")
+
+    def test_the_end_of_an_earlier_try_does_not_hide_a_run(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        self.demo.run_file("kite", completed_at=int(self.clock()) - 3 * 86400)
+        for card in cards.values():
+            self.demo.finish_card(card)
+        self.assertEqual((self.line()["status"], self.line()["finished"]), ("finished", int(self.clock())))
 
     def test_a_finished_run_stays_for_a_day(self):
         cards = self.demo.run("shop", "kite", PLAN)
@@ -299,6 +316,24 @@ class Trains(RunCase):
         self.demo.block(self.cards["sew"], "[BLOCKED] no thread")
         self.look()
         self.assertEqual(self.trains()[1:], [{"Sew": (False, True)}, {"Sew": (True, False)}])
+
+    def test_the_cards_of_several_runs_move_no_more_than_three_trains(self):
+        parts = {f"{step}{number}": (f"{step} {number}", (f"cut{number}",) if step == "sew" else ()) for step in ("cut", "sew") for number in range(3)}
+        cards = self.demo.run("shop", "tails", {**parts, "check": ("Check", ())})
+        for name in ("tents", "flags"):
+            self.demo.run("shop", name, {"check": ("Check", ())})
+            self.demo.run_file(name, adopted=[cards[part].split("/")[1] for part in parts])
+        self.demo.set(self.cards["sew"], status="archived")
+        for number in range(3):
+            self.demo.start(cards[f"cut{number}"], "maker")
+        self.look()
+        for number in range(3):
+            self.demo.complete(cards[f"cut{number}"])
+            self.demo.start(cards[f"sew{number}"], "maker")
+        self.look()
+        shown = self.page(self.looks)[-1]
+        moved = [train["places"] > 1 for line in shown.values() for train in line["trains"].values()]
+        self.assertEqual((sum(moved), len(moved) > 3), (3, True))
 
     def test_a_final_check_that_is_not_on_the_line_breaks_no_line(self):
         self.demo.run("shop", "other", PLAN)

@@ -111,6 +111,7 @@ function startRides(old, run, played, spare) {
   const start = (ride) => {
     for (const other of rides) if (other.run === run.id && other.train === ride.train) rides.delete(other);
     rides.add({ run: run.id, age: 0, ...ride });
+    played.delete(ride.card);         // a card can be in several runs, but its hand-off moves one train
   };
   const goOn = (station, from, card) => {
     const leaving = [...rides].find((ride) => ride.run === run.id && ride.kind === "leave" && ride.from === from);
@@ -183,6 +184,7 @@ class Track {
       updateStop(element, station, spots.get(station.id));
     });
     this.move(lastTick);
+    this.placeSparks();
   }
 
   move(tick) {
@@ -231,16 +233,21 @@ class Track {
   }
 
   celebrate() {
-    const { v, spots } = this.layout, { x, y } = spots.get(FLAG), canvas = make("canvas", "sparks");
-    Object.assign(canvas, { width: BURST.w, height: BURST.h });
-    Object.assign(canvas.style, { left: `${x - (BURST.w / 2) * v}px`, top: `${y - (BURST.h / 2) * v}px` });
+    const canvas = Object.assign(make("canvas", "sparks"), { width: BURST.w, height: BURST.h });
     this.box.append(canvas);
     sparks.add({ view: this, run: this.run.id, canvas, confetti: new Confetti(BURST.w / 2, BURST.h / 2 - 12) });
+    this.placeSparks();
+  }
+
+  placeSparks() {
+    const { v, spots } = this.layout, { x, y } = spots.get(FLAG);
+    for (const { view, canvas } of sparks)
+      if (view === this) Object.assign(canvas.style, { left: `${x - (BURST.w / 2) * v}px`, top: `${y - (BURST.h / 2) * v}px` });
   }
 }
 
 export function frame(seconds, tick) {
-  const moving = new Set([...rides].map((ride) => ride.run)), views = [...tracks.values(), ...(mapTrack?.run && openRun ? [mapTrack] : [])];
+  const moving = new Set([...rides].map((ride) => ride.run)), views = [...tracks.values(), ...(mapTrack?.run.id === openRun ? [mapTrack] : [])];
   for (const ride of rides) {
     ride.age += seconds / SECONDS[ride.kind];
     if (ride.age < (ride.kind === "leave" ? LEAVES_UNTIL : 1) && !still.matches) continue;
@@ -379,6 +386,7 @@ function updateStation(stop, run, station, { x, y }, { v, w, label }) {
 export function readAddress() {
   const map = $("map");
   openRun = new URLSearchParams(location.hash.slice(1)).get("run");
+  $("panel").close();                 // it belongs to what was open before, and a map would cover it
   if (!openRun) return map.close();
   if (!map.open) map.showModal();
   renderMap();
@@ -401,7 +409,7 @@ export function start(given) {
   legend.append(returned);
   $("back").addEventListener("click", () => map.close());
   map.addEventListener("close", () => {
-    if (openRun) history.pushState(null, "", location.pathname + location.search);
+    if (openRun) history.replaceState(null, "", location.pathname + location.search);
     openRun = null;
   });
   $("field").addEventListener("click", ({ target }) => target.matches(".train, .signal") && hooks.openCard(target.dataset.card));

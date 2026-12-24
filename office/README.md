@@ -105,8 +105,8 @@ Every field is optional:
 | Field | Meaning |
 |---|---|
 | `board` | Board of the run. The office ignores the file for a run on another board. |
-| `status` | `stalled` and `stopped` appear on the line. `completed` ends the run. |
-| `completed_at` | When the run ended, in seconds since 1970 |
+| `status` | `stalled` and `stopped` appear on the line. `completed` ends the run, but not before a final check on the line is done. |
+| `completed_at` | When the run ended, in seconds since 1970. The office uses it only with `completed`. |
 | `title` | Name of the run, if `runs.names` has none |
 | `adopted` | List of card ids with another tenant that belong to the run |
 | `verify_id` | Id of the final check, which ends the run when it is done. Cards that wait for it are not part of the line. |

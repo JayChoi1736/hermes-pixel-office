@@ -112,9 +112,11 @@ class Runs:
         if not cards:
             return None
         done = {card: row["completed_at"] or 0 for card, row in cards.items() if row["status"] == "done"}
+        ended = state.get("status") == "completed"
         finished = 0
-        if state.get("status") == "completed" or (final in done if final else len(done) == len(cards)):
-            finished = state.get("completed_at") or done.get(final) or max(done.values(), default=0)
+        # A final check on the line decides alone. Without one, the file or the last card ends the run.
+        if final in done or (final not in cards and (ended or (not final and len(done) == len(cards)))):
+            finished = max(done.get(final) or max(done.values(), default=0), state["completed_at"] if ended else 0)
             if finished <= since:
                 return None
         # The final check is the end of the line, also when somebody forgot to link a card to it.
@@ -124,7 +126,7 @@ class Runs:
                                    f"kind = 'changes_requested' AND task_id IN ({self._marks(cards)}) GROUP BY task_id",
                                    tuple(cards)).fetchall())
         status = "finished" if finished else state["status"] if state.get("status") in HALTED else "running"
-        return {"name": name, "title": self.names.get(name) or state.get("title") or name, "status": status,
+        return {"name": name, "title": self.names.get(name) or state.get("title", "").strip() or name, "status": status,
                 "finished": finished, "started": min(row["created_at"] or 0 for row in cards.values()),
                 "final": final if final in cards else "",
                 "stations": [{"row": cards[card], "depth": deepest if card == final else places[card][0], "after": places[card][1],
