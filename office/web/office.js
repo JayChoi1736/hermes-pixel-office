@@ -27,7 +27,8 @@ let backdrop = null;                // the empty room, drawn once per layout
 const teams = new Map();            // profile -> {profile, name, look, seats}, in the order of the room
 // {profile, look, job, seat, sits, place, x, y, errand, helpers, leaving}, returnsTo = the seat they carry a returned paper to,
 // and for a break: rest = what it is, stand = where, until = when it ends, away = "break" from leaving the desk until the
-// return, or "called" when work waits there
+// return, or "called" when work waits there. For a walk: end = where it ends, a function like the steps of a way, and if that
+// is a spot on the free floor: near = what they stand at, aside = how many steps beside it
 const people = [];
 const colors = new Map();           // board -> colour of its papers
 const seen = new Map();             // board -> newest event this page has dealt with
@@ -145,7 +146,7 @@ function join(profile, seat, { atDesk = false, errand = "" } = {}) {
   const person = {
     key: String(nextKey++), profile, look: teams.get(profile).look, job: null, seat, sits: seat,
     place: atDesk ? "desk" : "gate", x: 0, y: 0, errand, helpers: new Map(), leaving: false,
-    rest: "", stand: "", until: 0, away: "",
+    rest: "", stand: "", until: 0, away: "", end: null, near: null, aside: 0,
   };
   people.push(person);
   return person;
@@ -202,13 +203,14 @@ function seatPeople(first) {
 
 /** Give back empty seats. Only when nobody is looking: a finished card must not move the others. */
 function tidy() {
+  if (playing) return;              // a paper may be on its way to one of these desks
   for (const [profile, team] of teams) {
     const mine = people.filter((person) => person.profile === profile);
     const visitor = !office.residents.some((resident) => resident.profile === profile);
     if (visitor && !mine.some((person) => person.job || queues.has(person))) {
       for (const person of mine) people.splice(people.indexOf(person), 1);
       teams.delete(profile);
-    } else team.seats = Math.max(1, ...present(profile).map((person) => (person.seat ?? 0) + 1));
+    } else team.seats = Math.max(1, ...mine.flatMap(({ seat, sits }) => [seat, sits]).map((seat) => (seat ?? 0) + 1));
   }
 }
 
@@ -314,7 +316,6 @@ function layout() {
   if (JSON.stringify(next) === JSON.stringify(room)) return;
   const old = room;
   room = next;
-  if (old) moveAlong(old);
   document.documentElement.style.setProperty("--u", `${room.size}px`);
   scene.style.height = `${room.h * room.size}px`;
   for (const canvas of [$("room"), $("moving")]) {
@@ -332,21 +333,36 @@ function layout() {
   $("wall").style.gridAutoRows = `${room.columnH * room.size}px`;
   $("wall").style.rowGap = `${room.size}px`;
   put($("lead"), room.waiting.x - 8, room.wall - 6, 24, 23);
+  if (old) moveAlong(old);          // last, because people also stand at the columns of the wall
 }
 
-/** Whoever is walking moves with the floor. If the desks around them went elsewhere, they go on from their next corner. */
+/**
+ * Everybody who is not at a desk moves with the floor. Whoever stands waiting goes to the new place of what they stand at.
+ * Whoever walks goes on from their next corner if the desks around them went elsewhere.
+ */
 function moveAlong(old) {
   const desksMoved = Object.entries(old.areas).some(([profile, { column, y }]) =>
     room.areas[profile]?.column !== column || room.areas[profile].y - room.wall !== y - old.wall);
   const resized = room.w !== old.w, ways = new Map([...moves, catMove].map(({ person, way }) => [person, way]));
   for (const person of [...people, cat]) {
+    person.x *= (room.w - art.CAT.w) / (old.w - art.CAT.w);         // nobody is wider than the cat
     person.y += room.wall - old.wall;
-    const next = ways.get(person)?.[0]?.();
-    if (!next && resized) person.y = room.walkY;      // about to leave: the things along the wall are elsewhere now
-    if (!next) continue;
-    const crooked = next.x !== person.x && next.y !== person.y;
-    if (resized || crooked || (desksMoved && person.y > room.catY)) Object.assign(person, next);
   }
+  for (const person of people) if (person.near && person.place === "moving") stepAside(person);
+  for (const person of [...people, cat]) {
+    const next = ways.get(person)?.[0]?.(), lost = resized || (desksMoved && person.y > room.catY);
+    if (next) {
+      if (lost || (next.x !== person.x && next.y !== person.y)) Object.assign(person, next);
+    } else if (person.end) Object.assign(person, person.end());
+    else if (lost) person.y = room.walkY;           // about to leave: the way out starts on the free floor
+  }
+  for (const { person, wait } of moves) if (wait > 0) Object.assign(person, room.gate);          // still outside
+  if (resized) bursts.clear();
+  if (!room.furniture.plant)
+    for (const person of people.filter(({ rest }) => rest === "plant")) {
+      endBreak(person);
+      settle(person);
+    }
 }
 
 function put(element, x, y, w, h) {
@@ -501,15 +517,26 @@ const gapBeside = (profile, seat, hidden = false) => () => {
 const wayBeside = (profile, seat) => [gapTop(profile, seat), gapBeside(profile, seat)];
 const wayBelow = (stage) => [() => ({ x: columnSpot(stage).x - 4, y: room.walkY })];
 
+const isFree = (person, { x, y }) => people.every((other) => {
+  if (other === person || other.place !== "moving") return true;
+  const spot = other.end?.() ?? other;
+  return Math.abs(spot.x - x) >= STEP || Math.abs(spot.y - y) >= art.PERSON_H;
+});
+
+/** Keeps the spot on the free floor beside `person.near`, or finds the closest one that nobody else has or is going to. */
+function stepAside(person) {
+  const { x } = person.near(), isOpen = (spot) => spot >= 0 && spot + STEP <= room.w && isFree(person, { x: spot, y: room.walkY });
+  person.aside = [person.aside, 0, -1, 1, -2, 2, -3, 3, -4, 4].find((steps) => isOpen(x + steps * STEP)) ?? 0;
+}
+
 /** The same way, unless somebody else stands at its end or is going there. Then it ends beside that, on the free floor. */
 function toOwnSpot(person, way) {
-  const ends = new Map([...moves].map((move) => [move.person, move.way.at(-1)])), end = way.at(-1);
-  const taken = people.filter((other) => other !== person && other.place === "moving").map((other) => ends.get(other)?.() ?? other);
-  const isFree = ({ x, y }) => taken.every((other) => Math.abs(other.x - x) >= STEP || Math.abs(other.y - y) >= art.PERSON_H);
-  if (isFree(end())) return way;
-  const beside = [0, -1, 1, -2, 2, -3, 3, -4, 4].map((steps) => () => ({ x: end().x + steps * STEP, y: room.walkY }));
-  const own = beside.find((spot) => spot().x >= 0 && spot().x + STEP <= room.w && isFree(spot()));
-  return own ? [own] : way;
+  const end = way.at(-1);
+  person.near = null;
+  if (end().y !== room.walkY && isFree(person, end())) return way;
+  Object.assign(person, { near: end, aside: 0 });
+  stepAside(person);
+  return [() => ({ x: end().x + person.aside * STEP, y: room.walkY })];
 }
 
 function waySeat(profile, seat) {
@@ -552,16 +579,19 @@ function walk(person, way, { paper = null, sad = false, hurry = false } = {}) {
   const wait = person.place === "gate" ? Math.max(0, ...[...moves].map((move) => move.wait + DOOR_SECONDS)) : -Infinity;
   if (person.place === "desk") Object.assign(person, { x: spot.sitX, y: spot.sitY });
   else if (person.place !== "moving") Object.assign(person, standing(person.place, person.stand));
-  Object.assign(person, { place: "moving", clip: 0 });
-  render();
+  Object.assign(person, { place: "moving", clip: 0, end: way.at(-1) });
   if (still.matches) {
     Object.assign(person, way.at(-1)(), { clip: 0 });
+    render();
     return Promise.resolve(true);
   }
   const length = lengthOf(person, way);
   const speed = hurry ? Math.max(90, length) : Math.max(45, length / 5) * (sad ? 0.55 : 1);     // in a hurry: one second
   const pace = hurry ? 60 : sad ? 280 : 130;
-  return new Promise((done) => moves.add({ person, way: [...way], speed, paper, pace, sad, hurry, wait, done }));
+  return new Promise((done) => {
+    moves.add({ person, way: [...way], speed, paper, pace, sad, hurry, wait, done });
+    render();         // after that, because a new layout moves everybody along
+  });
 }
 
 function fly(from, to, color) {
@@ -742,7 +772,7 @@ function endBreak(person) {
     move.done(false);
   }
   if (person.place === "break") Object.assign(person, standing("break", person.stand), { place: "moving" });
-  Object.assign(person, { rest: "", stand: "" });
+  Object.assign(person, { rest: "", stand: "", end: null });
 }
 
 function startBreak() {
