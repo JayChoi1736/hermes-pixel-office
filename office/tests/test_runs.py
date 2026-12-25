@@ -147,6 +147,14 @@ class Stations(RunCase):
             self.demo.set(cards["sew"], status=status)
             self.assertEqual((self.shown()["Sew"], self.line()["stations"][0]["train"]), ("development", True), status)
 
+    def test_the_records_of_a_hand_off_appear_at_once(self):
+        cards, seen = self.demo.run("shop", "kite", PLAN), []
+        self.demo.start(cards["sew"], "maker")
+        event = self.demo.event
+        self.demo.event = lambda *values, **more: seen.append(self.shown()["Sew"]) or event(*values, **more)
+        self.demo.complete(cards["sew"])
+        self.assertEqual((seen, self.shown()["Sew"]), (["development"], "done"))
+
     def test_an_old_card_of_a_run_is_still_a_station(self):
         cards = self.demo.run("shop", "kite", PLAN)
         self.demo.finish_card(cards["sew"], returned=2, ago=5 * 86400)

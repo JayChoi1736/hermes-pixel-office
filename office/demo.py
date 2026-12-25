@@ -11,7 +11,7 @@ import json
 import shutil
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .config import HERE
@@ -41,8 +41,22 @@ class Demo:
     def __init__(self, root: Path, clock=time.time):
         self.root, self.clock, self.numbers = root, clock, itertools.count(1)
         self.sessions = {}      # card -> (profile, session id) of its open run
+        self.open = {}          # board -> its database while at_once() is writing
+
+    @contextmanager
+    def at_once(self, card):
+        """Nobody sees only some of the records of a hand-off, because Hermes writes them in one transaction."""
+        path = self._board_file(card.split("/")[0])
+        with closing(sqlite3.connect(path)) as db, db:
+            self.open[path] = db
+            try:
+                yield
+            finally:
+                del self.open[path]
 
     def _write(self, path, tables, statements):
+        if path in self.open:
+            return [self.open[path].execute(sql, values).lastrowid for sql, values in statements]
         path.parent.mkdir(parents=True, exist_ok=True)
         new = not path.exists()
         with closing(sqlite3.connect(path)) as db, db:
@@ -51,9 +65,11 @@ class Demo:
                 db.executescript(tables)
             return [db.execute(sql, values).lastrowid for sql, values in statements]
 
+    def _board_file(self, slug):
+        return self.root / "kanban.db" if slug == "default" else self.root / "kanban" / "boards" / slug / "kanban.db"
+
     def on_board(self, slug, *statements):
-        path = self.root / "kanban.db" if slug == "default" else self.root / "kanban" / "boards" / slug / "kanban.db"
-        return self._write(path, BOARD_TABLES, statements)
+        return self._write(self._board_file(slug), BOARD_TABLES, statements)
 
     def on_profile(self, profile, *statements):
         return self._write(self.root / "profiles" / profile / "state.db", SESSION_TABLES, statements)
@@ -76,8 +92,7 @@ class Demo:
 
     def get(self, card, column):
         slug, task = card.split("/")
-        path = self.root / "kanban.db" if slug == "default" else self.root / "kanban" / "boards" / slug / "kanban.db"
-        with closing(sqlite3.connect(path)) as db:
+        with closing(sqlite3.connect(self._board_file(slug))) as db:
             return db.execute(f"SELECT {column} FROM tasks WHERE id=?", (task,)).fetchone()[0]
 
     def card(self, slug, title, profile, status="todo", **values):
@@ -130,13 +145,14 @@ class Demo:
 
     def start(self, card, profile, reviewing=False):
         (slug, task), now = card.split("/"), self.clock()
-        run = self.on_board(slug, ("INSERT INTO task_runs (task_id, profile, status, started_at) VALUES (?,?,'running',?)",
-                                   (task, profile, int(now))))[0]
-        self.on_board(slug, ("UPDATE tasks SET started_at=coalesce(started_at, ?) WHERE id=?", (int(now), task)))
-        self.set(card, status="running", assignee=profile, current_run_id=run)
-        self.event(card, "claimed", run, run_id=run, **({"source_status": "review"} if reviewing else {}))
-        session = f"demo-{slug}-{task}-{run}"
-        self.event(card, "owner_admitted", run, session_id=session)
+        with self.at_once(card):
+            run = self.on_board(slug, ("INSERT INTO task_runs (task_id, profile, status, started_at) VALUES (?,?,'running',?)",
+                                       (task, profile, int(now))))[0]
+            self.on_board(slug, ("UPDATE tasks SET started_at=coalesce(started_at, ?) WHERE id=?", (int(now), task)))
+            self.set(card, status="running", assignee=profile, current_run_id=run)
+            self.event(card, "claimed", run, run_id=run, **({"source_status": "review"} if reviewing else {}))
+            session = f"demo-{slug}-{task}-{run}"
+            self.event(card, "owner_admitted", run, session_id=session)
         self.chat(profile, "kanban", session, self.get(card, "title"))
         self.sessions[card] = (profile, session)
 
@@ -176,27 +192,30 @@ class Demo:
         return run, profile
 
     def request_review(self, card, reviewer):
-        run, maker = self._end_run(card, "review_requested", status="review", assignee=reviewer)
-        return self.event(card, "review_requested", run, implementer=maker, reviewer=reviewer)
+        with self.at_once(card):
+            run, maker = self._end_run(card, "review_requested", status="review", assignee=reviewer)
+            return self.event(card, "review_requested", run, implementer=maker, reviewer=reviewer)
 
     def request_changes(self, card, maker):
-        run, reviewer = self._end_run(card, "changes_requested", status="ready", assignee=maker)
-        return self.event(card, "changes_requested", run, implementer=maker, reviewer=reviewer, status="ready")
+        with self.at_once(card):
+            run, reviewer = self._end_run(card, "changes_requested", status="ready", assignee=maker)
+            return self.event(card, "changes_requested", run, implementer=maker, reviewer=reviewer, status="ready")
 
     def complete(self, card):
-        run, _ = self._end_run(card, "completed", status="done", completed_at=int(self.clock()))
-        return self.event(card, "completed", run)
+        with self.at_once(card):
+            run, _ = self._end_run(card, "completed", status="done", completed_at=int(self.clock()))
+            return self.event(card, "completed", run)
 
     def returned(self, card):
         slug, task = card.split("/")
-        path = self.root / "kanban.db" if slug == "default" else self.root / "kanban" / "boards" / slug / "kanban.db"
-        with closing(sqlite3.connect(path)) as db:
+        with closing(sqlite3.connect(self._board_file(slug))) as db:
             return db.execute("SELECT count(*) FROM task_events WHERE task_id=? AND kind='changes_requested'", (task,)).fetchone()[0]
 
     def block(self, card, comment):
-        self.set(card, status="blocked")
-        self.event(card, "blocked", reason=comment)
-        self.comment(card, comment)
+        with self.at_once(card):
+            self.set(card, status="blocked")
+            self.event(card, "blocked", reason=comment)
+            self.comment(card, comment)
 
     def keep_alive(self):
         """Everybody who is at work stays at work, however long the demo runs."""
