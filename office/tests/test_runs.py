@@ -610,6 +610,39 @@ class Reopened(RunCase):
         self.demo.card("shop", "Fix", "maker", tenant="run-near")
         self.assertEqual((self.line("near")["final"], list(self.shown("near"))), (self.cards["near"][1], ["Sew", "Fix", "Check"]))
 
+    def test_whose_train_rides_to_the_flag(self):
+        def riders(name="kite"):
+            return self.line(name)["riders"]
+
+        cards = self.demo.run("shop", "kite", PLAN)
+        self.assertEqual(riders(), [cards["check"]])
+        self.demo.run_file("kite", verify_id="t_0000dead")
+        self.assertEqual(riders(), [])
+        self.demo.run_file("kite", verify_id=None)
+        self.assertEqual(riders(), [cards["check"]])            # all others lead to it
+        self.demo.finish_card(cards["check"])
+        self.demo.set(cards["check"], status="archived")
+        self.assertEqual(riders(), [cards["check"]])
+        for name, (work, check) in self.cards.items():
+            self.reopen(work)
+            self.assertEqual(riders(name), [check])
+            fix, test = (self.demo.card("shop", title, "maker", tenant=f"run-{name}") for title in ("Fix", "Test"))
+            self.assertEqual(riders(name), [check])             # two cards that came later, and none is the last
+            self.demo.link(fix, test)
+            self.assertEqual(riders(name), [check, test])       # another try with a final check of its own
+            self.demo.finish_card(fix)
+            self.demo.set(fix, status="archived")
+            self.assertEqual(riders(name), [check, test])
+            self.demo.set(fix, status="todo", completed_at=None)
+            self.demo.set(test, status="archived")
+            self.demo.set(check, status="archived")
+            self.assertEqual(riders(name), [check])
+            self.demo.run_file(name, verify_id=None)
+            self.assertEqual(riders(name), [])
+            for card in (work, fix):
+                self.demo.finish_card(card)
+            self.assertEqual(riders(name), [fix])               # in the same second as the other one, but after it
+
     def test_cards_that_wait_again_have_no_train(self):
         cards = self.demo.run("shop", "kite", PLAN)
         for card in cards.values():
@@ -754,6 +787,154 @@ class Trains(RunCase):
         self.assertIn("kite. 5/5 done. Finished", shown[1]["says"])
         self.assertGreater(shown[1]["trains"]["flag"]["places"], 1)
 
+    def begin(self, name, **state):
+        """A new page with only this run: two cards that are in progress and do not wait for each other."""
+        cards = self.demo.run("shop", name, {key: PLAN[key] for key in ("sew", "check")})
+        self.demo.on_board("shop", ("DELETE FROM task_links", ()), ("UPDATE tasks SET status = 'archived', completed_at = NULL WHERE tenant != ?", (f"run-{name}",)))
+        self.demo.run_file(name, **state)
+        self.clock.sleep(60)
+        self.demo.start(cards["sew"], "maker")
+        self.demo.start(cards["check"], "checker", reviewing=True)
+        self.looks = []
+        self.look()
+        return cards
+
+    def later(self, name, seconds=5):
+        """What the line shows in the next seconds: its trains, those that moved, and how often confetti began."""
+        for _ in range(seconds):
+            self.look()
+        shown = [look[f"shop/{name}"] for look in self.page(self.looks)[-seconds:]]
+        moved = {key for look in shown for key, train in look["trains"].items() if train["places"] > 1}
+        return list(shown[-1]["trains"]), moved, sum(look["confetti"] for look in shown)
+
+    def test_a_final_check_that_passes_is_one_ride_and_one_burst_whatever_else_is_open(self):
+        for name, order, named in (("check-first", ("check", "sew"), True), ("check-last", ("sew", "check"), True),
+                                   ("at-once", ("both",), True), ("without-a-check", ("check", "sew"), False)):
+            with self.subTest(name):
+                cards = self.begin(name, **({} if named else {"verify_id": None}))
+                left = dict(cards)
+                for step in order:
+                    for key in list(cards) if step == "both" else [step]:
+                        self.demo.complete(left.pop(key))
+                    passes = step in ("check", "both") if named else not left
+                    self.assertEqual(self.later(name), ([*left.values()] or ["flag"], {"flag"} if passes else set(), int(passes)), step)
+                    new_page = self.page(self.looks[-1:])[0][f"shop/{name}"]
+                    self.assertEqual((list(new_page["trains"]), new_page["confetti"]), ([*left.values()] or ["flag"], 0), step)
+
+    def test_other_cards_do_not_disturb_a_ride_to_the_flag(self):
+        cards = self.begin("kites")
+        self.demo.complete(cards["check"])
+        self.assertEqual(self.later("kites", 1), ([cards["sew"], "flag"], {"flag"}, 0))
+        self.demo.block(cards["sew"], "[QUESTION] Which thread?")
+        self.demo.run_file("kites", status="stalled")
+        self.clock.sleep(1)
+        self.demo.card("shop", "Loose", "maker", tenant="run-kites")
+        self.assertEqual(self.later("kites", 1), ([cards["sew"], "flag"], {"flag"}, 0))
+        self.demo.finish_card(cards["sew"])
+        self.assertEqual(self.later("kites"), ([], {"flag"}, 1))
+
+    def test_a_final_check_that_passes_just_before_a_new_card_is_there(self):
+        cards = self.begin("kites")
+        self.demo.complete(cards["check"])
+        self.clock.sleep(1)
+        self.demo.card("shop", "Loose", "maker", tenant="run-kites")
+        self.assertEqual(self.later("kites", 4), ([cards["sew"], "flag"], {"flag"}, 1))
+        self.assertEqual(self.later("kites", 1), ([cards["sew"]], set(), 0))            # the train leaves with the confetti
+        self.clock.sleep(1)
+        self.demo.event(cards["check"], "status", status="ready")
+        self.demo.start(cards["check"], "checker", reviewing=True)
+        self.demo.complete(cards["check"])
+        self.assertEqual(self.later("kites"), ([cards["sew"]], {"flag"}, 1))
+
+    def test_a_card_that_is_done_after_the_final_check_gets_no_ride(self):
+        for name in ("archived", "newer"):
+            with self.subTest(name):
+                cards = self.begin(name)
+                self.demo.complete(cards["check"])
+                self.assertEqual(self.later(name), ([cards["sew"]], {"flag"}, 1))
+                self.clock.sleep(1)
+                if name == "archived":
+                    self.demo.set(cards["check"], status="archived")
+                else:
+                    self.demo.finish_card(self.demo.card("shop", "Loose", "maker", tenant=f"run-{name}"))
+                self.demo.complete(cards["sew"])
+                self.assertEqual(self.later(name), (["flag"], set(), 0))
+
+    def test_a_card_that_is_no_longer_the_final_check_gets_no_ride(self):
+        cards = self.begin("kites")
+        self.demo.complete(cards["check"])
+        self.demo.run_file("kites", verify_id=self.demo.card("shop", "Check again", "checker", tenant="run-kites").split("/")[1])
+        self.assertEqual(self.later("kites"), ([cards["sew"]], set(), 0))
+
+    def test_the_train_leaves_the_flag_when_the_final_check_is_open_again_during_the_confetti(self):
+        cards = self.begin("kites")
+        self.demo.complete(cards["check"])
+        self.assertEqual(self.later("kites", 3), ([cards["sew"], "flag"], {"flag"}, 1))
+        self.demo.event(cards["check"], "status", status="ready")
+        self.demo.start(cards["check"], "checker", reviewing=True)
+        self.assertEqual(self.later("kites", 1), ([cards["sew"], cards["check"]], set(), 0))
+
+    def test_the_card_that_was_done_last_is_in_the_train_of_a_run_without_a_final_check(self):
+        cards = self.begin("kites", verify_id=None)
+        self.demo.complete(cards["check"])
+        self.look()
+        self.demo.complete(cards["sew"])
+        self.assertEqual(self.later("kites"), (["flag"], {"flag"}, 1))
+        self.assertEqual({look["shop/kites"]["trains"]["flag"]["card"] for look in self.page(self.looks)[-5:]}, {cards["sew"]})
+
+    def test_a_run_that_is_stopped_when_its_final_check_passes_is_not_hidden_before_the_ride(self):
+        cards = self.begin("kites")
+        for name in ("a", "b", "c"):
+            self.demo.run("shop", name, PLAN)
+        self.look()
+        self.demo.complete(cards["check"])
+        self.demo.run_file("kites", status="stopped")
+        self.assertEqual(self.later("kites", 4), ([cards["sew"], "flag"], {"flag"}, 1))
+
+    def test_the_train_of_the_last_card_goes_on_towards_a_card_that_was_added_behind_it(self):
+        cards = self.begin("kites", verify_id=None)
+        self.demo.link(cards["sew"], cards["check"])
+        self.demo.complete(cards["sew"])
+        self.look()
+        self.demo.complete(cards["check"])
+        self.demo.link(cards["check"], self.demo.card("shop", "Fly", "maker", tenant="run-kites"))
+        self.assertEqual(self.later("kites"), ([], {f"{cards['check']} leaves"}, 0))
+
+    def test_a_final_check_that_is_also_a_station_of_another_run_rides_to_the_flag(self):
+        cards = self.begin("kites")
+        other = self.demo.run("shop", "all-kites", {"end": ("End", ())})
+        self.demo.run_file("all-kites", adopted=[cards["check"].split("/")[1]])
+        self.demo.link(cards["check"], other["end"])
+        self.look()
+        self.assertEqual(self.later("all-kites", 1), ([cards["check"]], set(), 0))      # the line above that of the kites
+        self.demo.complete(cards["check"])
+        self.clock.sleep(1)
+        self.demo.card("shop", "Loose", "maker", tenant="run-kites")
+        self.assertEqual(self.later("all-kites", 1), ([], set(), 0))
+        self.assertEqual(self.later("kites"), ([cards["sew"]], {"flag"}, 1))
+
+    def test_two_final_checks_that_pass_at_once_ride_although_one_is_a_station_of_the_other_run(self):
+        cards = self.begin("kites")
+        other = self.demo.run("shop", "all-kites", {"end": ("End", ()), "check": ("Check of all", ())})
+        self.demo.run_file("all-kites", adopted=[cards["check"].split("/")[1]])
+        self.demo.link(cards["check"], other["end"])
+        self.demo.start(other["check"], "checker", reviewing=True)
+        self.look()
+        self.demo.complete(cards["check"])
+        self.demo.complete(other["check"])
+        self.assertEqual(self.later("all-kites", 1), (["flag"], {"flag"}, 0))
+        self.assertEqual(self.later("kites"), ([cards["sew"]], {"flag"}, 1))
+
+    def test_a_final_check_that_is_open_again_calls_its_train_back(self):
+        cards = self.begin("kites")
+        self.demo.complete(cards["check"])
+        self.assertEqual(self.later("kites", 1), ([cards["sew"], "flag"], {"flag"}, 0))
+        self.demo.event(cards["check"], "status", status="ready")
+        self.demo.start(cards["check"], "checker", reviewing=True)
+        self.assertEqual(self.later("kites"), ([cards["sew"], cards["check"]], set(), 0))
+        self.demo.complete(cards["check"])
+        self.assertEqual(self.later("kites"), ([cards["sew"]], {"flag"}, 1))
+
     def test_a_card_that_is_done_and_open_again_between_two_looks_sends_no_train(self):
         self.demo.complete(self.cards["sew"])
         self.demo.event(self.cards["sew"], "status", status="ready")
@@ -767,14 +948,15 @@ class Trains(RunCase):
         self.clock.sleep(60)
         for card in self.cards.values():
             self.demo.finish_card(card)
-        self.look()
+        for _ in range(5):              # until the ride to the flag is over
+            self.look()
         self.demo.on_board("shop", ("DELETE FROM task_links", ()))
         self.demo.event(self.cards["sew"], "status", status="ready")
         self.demo.start(self.cards["sew"], "maker")
         self.look()
         self.demo.complete(self.cards["sew"])
         self.look()
-        shown = [look["shop/kite"] for look in self.page(self.looks)[1:]]
+        shown = [look["shop/kite"] for look in self.page(self.looks)[5:]]
         for look, says, trains in zip(shown, ("5/5 done. Finished", "4/5 done. Sew. In development · Pip", "5/5 done. Finished"),
                                       ("flag", self.cards["sew"], "flag")):
             self.assertIn(f"kite. {says}", look["says"])

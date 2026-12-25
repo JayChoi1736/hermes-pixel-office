@@ -1,5 +1,5 @@
-// Plays states of the office to the lines without a browser. For each state it prints what every line says, and for each
-// train whether it has a red signal and in how many places it was during the next second.
+// Plays states of the office to the lines without a browser. For each state it prints what every line says, how often
+// confetti began during the next second, and for each train its card, whether it has a red signal, and in how many places it was.
 // test_runs.py starts it if this computer has Node: play_lines.mjs <copy of office/web with a package.json> < states
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -49,18 +49,24 @@ speak({ language: "en", text: JSON.parse(readFileSync(new URL("../lang/en.json",
 lines.start({ colorOf: () => "#ffffff", lookOf: () => ({}), openCard() {}, openRuns() {} });
 
 const MOST = 3;                 // animations at once, as in office.js
+const bursts = new Set();         // that are counted
 let tick = 0;
 const shown = JSON.parse(readFileSync(0, "utf8")).map(({ state, played }) => {
   const kinds = new Map(Object.entries(played));
   lines.follow(state.lines, state.now, kinds, Math.max(0, MOST - kinds.size - lines.riding(new Set())), new Set());
   lines.renderStrip(1200, 4);
   const places = new Map(), rows = document.getElementById("lines").children.filter(({ dataset }) => dataset.key !== "more");
-  const trainsOf = (row) => row.querySelector(".trains").children;
+  const trainsOf = (row) => row.querySelector(".trains").children, confetti = new Map();
   for (let step = 0; step <= 10; step++) {
     if (step) lines.frame(0.1, tick++);
     for (const train of rows.flatMap(trainsOf)) places.set(train, (places.get(train) ?? new Set()).add(train.style.transform));
+    for (const row of rows)
+      for (const burst of row.querySelector(".track").children.filter((child) => child.className === "sparks" && !bursts.has(child))) {
+        bursts.add(burst);
+        confetti.set(row, (confetti.get(row) ?? 0) + 1);
+      }
   }
-  return Object.fromEntries(rows.map((row) => [row.dataset.key, { says: row.attributes["aria-label"], trains: Object.fromEntries(
-    trainsOf(row).map((train) => [train.dataset.key, { red: train.className.includes("stuck"), places: places.get(train).size }])) }]));
+  return Object.fromEntries(rows.map((row) => [row.dataset.key, { says: row.attributes["aria-label"], confetti: confetti.get(row) ?? 0, trains: Object.fromEntries(
+    trainsOf(row).map((train) => [train.dataset.key, { card: train.dataset.card, red: train.className.includes("stuck"), places: places.get(train).size }])) }]));
 });
 console.log(JSON.stringify(shown));
