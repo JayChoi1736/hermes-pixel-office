@@ -191,21 +191,44 @@ class Files(RunCase):
 
     def test_a_file_about_another_board_or_outside_the_folder_is_not_used(self):
         self.demo.run("shop", "kite", PLAN)
-        self.demo.run_file("kite", board="default", status="stalled")
-        self.assertEqual(self.line()["status"], "running")
+        other = self.demo.card("shop", "Not adopted", "maker")
+        self.demo.run_file("kite", board="default", status="stalled", adopted=[other.split("/")[1]])
+        self.assertEqual((self.line()["status"], len(self.shown())), ("running", 5))
         self.demo.card("shop", "Sly", "maker", tenant="run-../kite")
         self.state_file(json.dumps({"status": "stalled"}), "../kite")
         self.assertEqual(self.line("../kite")["status"], "running")
 
-    def test_a_run_does_not_end_before_its_final_check(self):
-        cards = self.demo.run("shop", "kite", PLAN)
+    def test_a_final_check_that_nobody_adopted(self):
         check = self.demo.card("shop", "Check from another team", "checker", tenant="other")
+        self.clock.sleep(60)
+        began, cards = int(self.clock()), self.demo.run("shop", "kite", PLAN)
         self.demo.run_file("kite", verify_id=check.split("/")[1])
+        self.demo.start(cards["check"], "checker", reviewing=True)
+        self.clock.sleep(60)
+        self.demo.finish_card(check)
+        self.assertEqual((self.line()["status"], self.shown()["Final check"]), ("running", "review"))      # the wrong card is done
+        self.demo.set(check, status="review")
         for card in cards.values():
             self.demo.finish_card(card)
-        self.assertEqual((self.line()["status"], self.line()["final"]), ("running", ""))
-        self.demo.run_file("kite", status="completed")
-        self.assertEqual(self.line()["status"], "finished")
+        for status, pause in (("running", 0), ("completed", 0), ("running", 3 * DAY)):
+            self.demo.run_file("kite", status=status)
+            self.clock.sleep(pause)
+            line = self.line()
+            self.assertEqual((line["status"], line["final"], line["started"], len(line["stations"])), ("running", "", began, 5))
+        self.demo.set(check, status="done")
+        self.assertEqual(self.lines(), [])
+
+    def test_a_final_check_that_is_lost(self):
+        cards = self.demo.run("shop", "kite", PLAN)
+        self.demo.link(cards["check"], self.demo.card("shop", "Later", "maker", "done", tenant="run-kite", completed_at=int(self.clock())))
+        for key in ("sew", "dye", "fold", "fly"):
+            self.demo.finish_card(cards[key])
+        self.assertEqual(len(self.shown()), 5)
+        self.demo.set(cards["check"], status="archived")
+        for check in (cards["check"].split("/")[1], "t_0000dead"):
+            for status, shown in (("running", "running"), ("completed", "finished")):
+                self.demo.run_file("kite", verify_id=check, status=status)
+                self.assertEqual((self.line()["status"], self.shown().keys()), (shown, {"Sew", "Dye", "Fold", "Fly", "Later"}), (check, status))
 
 
 class Ends(RunCase):
@@ -295,6 +318,7 @@ class Ends(RunCase):
                 self.clock.sleep(3 * DAY)
                 self.demo.start(self.cards["cut"], "maker")
                 self.assertEqual((self.end(), self.shown()["cut"]), (("running", None), "development"))
+                self.assertEqual(self.line()["final"], self.cards["test"] if archived else "")
                 self.demo.complete(self.cards["cut"])
                 self.assertEqual(self.end(), ("running", None))
                 self.finish("test")
@@ -309,7 +333,9 @@ class Ends(RunCase):
         self.demo.start(fix, "maker")
         self.assertEqual((self.end(), self.shown()["Fix"]), (("running", None), "development"))
         self.demo.complete(fix)
-        self.assertIsNone(self.end())
+        for status in ("done", "archived"):
+            self.demo.set(fix, status=status)
+            self.assertIsNone(self.end(), status)
 
     def test_a_run_that_ended_does_not_come_back_when_its_cards_are_archived(self):
         later = self.demo.card("shop", "Later", "maker", tenant="run-kite")
@@ -328,6 +354,155 @@ class Ends(RunCase):
                 self.assertIsNone(self.end(), status)
             self.demo.set(card, status="archived")
         self.assertIsNone(self.end())
+
+
+class Archived(RunCase):
+    """Archiving a card takes its station off the line, and nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        self.own = self.demo.card("shop", "Sew", "maker", tenant="run-kite")
+        self.clock.sleep(60)
+        self.adopted = self.demo.card("shop", "Check", "checker", tenant="other")
+        self.demo.run_file("kite", adopted=[self.adopted.split("/")[1]])
+        self.clock.sleep(60)
+
+    def final_check(self, card):
+        self.demo.run_file("kite", verify_id=card.split("/")[1])
+
+    def names(self):
+        return [line["name"] for line in self.lines()]
+
+    def assert_only_stations_go(self, status, finished):
+        """Archives the cards that are done, one by one and then all of them. At least one card is still there."""
+        line = self.line()
+        self.assertEqual((line["status"], line["finished"]), (status, finished))
+        began = line["started"]
+        stations = [station["id"] for station in line["stations"]]
+        done = [station["id"] for station in line["stations"] if station["state"] == "done"]
+        for gone in [[card] for card in done] + [done[-(len(stations) - 1):]]:
+            for card in gone:
+                self.demo.set(card, status="archived")
+            line = self.line()
+            self.assertEqual((line["status"], line["finished"], line["started"], {station["id"] for station in line["stations"]}),
+                             (status, finished, began, set(stations) - set(gone)))
+            for card in gone:
+                self.demo.set(card, status="done")
+
+    def test_a_run_is_shown_as_long_as_an_adopted_card_is_left(self):
+        self.demo.link(self.own, self.adopted)
+        self.final_check(self.adopted)
+        self.demo.finish_card(self.own)
+        self.demo.start(self.adopted, "checker", reviewing=True)
+        for status, shown in (("archived", {"Check": "review"}), ("done", {"Sew": "done", "Check": "review"})) * 2:
+            self.demo.set(self.own, status=status)
+            self.assertEqual((self.shown(), self.line()["status"], self.line()["final"]), (shown, "running", self.adopted))
+            self.assertEqual([station["id"] for station in self.line()["stations"] if station["train"]], [self.adopted])
+        self.demo.set(self.own, status="archived")
+        self.demo.complete(self.adopted)
+        self.assertEqual((self.shown(), self.line()["status"]), ({"Check": "done"}, "finished"))
+        self.clock.sleep(DAY - 1)
+        self.assertEqual(self.names(), ["kite"])
+        self.clock.sleep(1)
+        self.assertEqual(self.names(), [])
+
+    def test_a_run_without_any_card_is_not_shown(self):
+        self.final_check(self.adopted)
+        self.demo.start(self.adopted, "checker", reviewing=True)
+        self.demo.set(self.own, status="archived")
+        self.assertEqual(self.names(), ["kite"])
+        self.demo.set(self.adopted, status="archived")
+        for status in ("running", "stalled", "stopped", "completed"):
+            self.demo.run_file("kite", status=status)
+            self.assertEqual(self.names(), [], status)
+
+    def test_a_run_whose_own_cards_are_deleted_is_found_by_its_file(self):
+        self.demo.run("shop", "other", PLAN)
+        self.demo.start(self.adopted, "checker", reviewing=True)
+        self.demo.on_board("shop", ("DELETE FROM tasks WHERE tenant = 'run-kite'", ()))
+        self.demo.run_file("copy of kite", board="shop", tenant="run-kite", adopted=[self.adopted.split("/")[1]])
+        self.demo.run_file("kite2", board="shop", tenant="run-kite", adopted=[self.adopted.split("/")[1]])
+        for board, tenant, names in (("shop", "", ["other"]), ("", "run-kite", ["other"]), ("default", "run-kite", ["other"]),
+                                     ("shop", "run-kite", ["kite", "other"])):
+            self.demo.run_file("kite", board=board, tenant=tenant)
+            self.assertEqual(sorted(self.names()), names, (board, tenant))
+        self.assertEqual(self.shown(), {"Check": "review"})
+
+    def test_a_run_with_only_a_gate_card_of_its_own(self):
+        self.final_check(self.adopted)
+        self.demo.set(self.own, status="blocked")
+        self.demo.run_file("kite", gate_id=self.own.split("/")[1])
+        for status in ("blocked", "archived"):
+            self.demo.set(self.own, status=status)
+            self.assertEqual(self.shown(), {"Check": "waiting"}, status)
+
+    def test_a_line_keeps_its_place(self):
+        for name in ("second", "third", "fourth"):
+            self.clock.sleep(10)
+            self.demo.run("shop", name, PLAN)
+        self.demo.finish_card(self.own)
+        self.demo.finish_card(self.adopted)
+        self.clock.sleep(10)
+        check = self.demo.card("shop", "Check from another team", "checker", "review", tenant="other")
+        self.demo.run_file("kite", adopted=[self.adopted.split("/")[1], check.split("/")[1]], verify_id=check.split("/")[1])
+        self.assertEqual(self.names(), ["kite", "second", "third", "fourth"])
+        for card in (self.own, self.adopted):
+            self.demo.set(card, status="archived")
+            self.assertEqual(self.names(), ["kite", "second", "third", "fourth"])
+        self.assertEqual(self.shown(), {"Check from another team": "review"})
+
+    def test_a_card_that_was_given_up_opens_no_run_again(self):
+        self.final_check(self.own)
+        self.demo.finish_card(self.own)
+        for status, shown in (("todo", "running"), ("archived", "finished")):
+            mistake = self.demo.card("shop", "Mistake", "maker", status, tenant="run-kite")
+            self.assertEqual(self.line()["status"], shown)
+            self.demo.set(mistake, status="archived")
+            self.assertEqual((self.line()["status"], self.line()["finished"]), ("finished", int(self.clock())))
+
+    def test_an_adopted_card_that_is_newer_than_the_end_opens_the_run_again(self):
+        self.final_check(self.own)
+        self.demo.finish_card(self.own)
+        self.assertEqual(self.line()["status"], "finished")
+        fix = self.demo.card("shop", "Fix", "maker", tenant="other")
+        self.demo.run_file("kite", adopted=[self.adopted.split("/")[1], fix.split("/")[1]])
+        self.assertEqual((self.line()["status"], self.shown()), ("running", {"Sew": "done", "Check": "waiting", "Fix": "waiting"}))
+
+    def test_a_review_that_is_open_in_a_second_try(self):
+        for pause in (7200, 3 * DAY):
+            with self.subTest(pause=pause):
+                check = self.demo.card("shop", "Check of the first try", "checker", tenant="run-kite")
+                self.final_check(check)
+                self.clock.sleep(60)
+                self.demo.finish_card(check)
+                self.demo.set(check, status="archived")
+                self.clock.sleep(pause)
+                self.demo.finish_card(self.demo.card("shop", "Sew again", "maker", tenant="run-kite"))
+                self.demo.finish_card(self.own)
+                self.demo.start(self.adopted, "checker", reviewing=True)
+                self.assert_only_stations_go("running", 0)
+
+    def test_the_end_of_a_run_without_a_final_check_in_its_file(self):
+        self.demo.link(self.own, self.adopted)
+        for card in (self.own, self.adopted):
+            self.demo.finish_card(card, ago=2 * DAY)
+        self.assertEqual(self.names(), [])
+        fix = self.demo.card("shop", "Fix", "maker", tenant="run-kite")
+        self.demo.link(fix, self.adopted)
+        self.demo.finish_card(fix)
+        self.assert_only_stations_go("finished", int(self.clock()))
+
+    def test_a_line_without_an_open_card_is_gone_after_a_day(self):
+        self.final_check("shop/t_0000dead")
+        self.demo.set(self.own, status="archived")
+        self.demo.finish_card(self.adopted)
+        for pause, names in ((0, ["kite"]), (DAY - 1, ["kite"]), (1, [])):
+            self.clock.sleep(pause)
+            for status in ("running", "stalled", "stopped"):
+                self.demo.run_file("kite", status=status)
+                self.assertEqual(self.names(), names, (pause, status))
+                if names:
+                    self.assertEqual((self.line()["status"], self.line()["finished"]), (status, 0))
 
 
 class Safety(RunCase):
@@ -453,6 +628,22 @@ class Trains(RunCase):
         self.assertIn("kite. 4/5 done. Final check. In review", shown[0]["says"])
         self.assertIn("kite. 5/5 done. Finished", shown[1]["says"])
         self.assertGreater(shown[1]["trains"]["flag"]["places"], 1)
+
+    def test_the_train_of_an_adopted_card_stays_while_the_own_cards_come_and_go(self):
+        self.demo.complete(self.cards["sew"])
+        for key in ("dye", "fold", "fly", "check"):
+            self.demo.set(self.cards[key], status="archived")
+        adopted = self.demo.card("shop", "Adopted check", "checker", tenant="other")
+        self.demo.link(self.cards["sew"], adopted)
+        self.demo.start(adopted, "checker", reviewing=True)
+        self.demo.run_file("kite", adopted=[adopted.split("/")[1]], verify_id=adopted.split("/")[1])
+        self.look()
+        for status in ("archived", "done", "archived"):
+            self.demo.set(self.cards["sew"], status=status)
+            self.look()
+        for shown, count in zip(self.page(self.looks)[2:], ("0/1", "1/2", "0/1")):
+            self.assertIn(f"kite. {count} done. Adopted check. In review · Moss", shown["shop/kite"]["says"])
+            self.assertEqual(list(shown["shop/kite"]["trains"]), [adopted])
 
     def test_a_final_check_that_is_not_on_the_line_breaks_no_line(self):
         self.demo.run("shop", "other", PLAN)
