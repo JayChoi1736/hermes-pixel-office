@@ -81,8 +81,8 @@ run as a railway line, with one station per card and one train per card in progr
    hermes kanban create "Fly the kite" --assignee maker --tenant run-night-market --parent <id of the first card>
    ```
 
-The strip below the wall shows three runs. "+N" opens the list of the others. A finished run stays for 24 hours. Without
-a run there is no strip.
+The strip below the wall shows three runs, the oldest open ones first. "+N" opens the list of the others. A finished run
+stays for 24 hours. Without a run there is no strip.
 
 - A train has the colour of its board, and the bot that has the card drives it. When the card is done, the train goes on
   to the next card that starts.
@@ -105,18 +105,28 @@ Every field is optional:
 | Field | Meaning |
 |---|---|
 | `board` | Board of the run. The office ignores the file for a run on another board. |
-| `status` | `stalled` and `stopped` appear on the line. `completed` matters only if the final check is not on the line. |
+| `tenant` | Tenant of the run. The office needs it only if all cards of the tenant are deleted. |
+| `status` | `stalled` and `stopped` appear on the line. `completed` matters only if the final check is not there. |
 | `title` | Name of the run, if `runs.names` has none |
 | `adopted` | List of card ids with another tenant that belong to the run |
-| `verify_id` | Id of the final check. Cards that wait for it are not part of the line. |
+| `verify_id` | Id of the final check, a card of the tenant or an adopted one. Cards that wait for it are not part of the line. |
 | `gate_id` | Id of a card that only holds the run back. It gets no station. |
 
-Without `verify_id`, the final check is the card that all others lead to, if there is one. The run ends when its final
-check is done, whatever the file says, and the 24 hours count from that moment. A card of the run that is created later
-opens the run again, unless it waits for the final check.
+The cards decide when a run ends, and not the file:
 
-A run without a final check ends when all its cards are done. If `verify_id` names a card that is not on the line, the line
-keeps all its cards, and `status` must be `completed` as well. Until then, the line says that the final check is not there.
+- A run with a `verify_id` ends when that card is done. A card that is created later opens the run again, unless it
+  waits for the final check. If the final check waits for it, the run is open only until it is done.
+- A run without a `verify_id`, or one that was opened again, ends when all its cards are done.
+- If the final check is not a card of the run, or was archived before it was done, the line says that it is not there as
+  soon as all other cards are done. This run ends only if `status` is `completed`.
+
+A line disappears 24 hours after its run ended. It also disappears 24 hours after its last card was done if neither a card
+nor the final check is open.
+
+Archiving a card that is done takes its station off the line, and nothing else. The line stays while it has another card,
+adopted cards included. To hide a run that you gave up, archive its cards and empty `adopted`. If you delete all cards of
+the tenant, the line stays only if the file names both `board` and `tenant`.
+
 While a file is half written, the office uses its last complete version.
 
 ## Open it on a phone
