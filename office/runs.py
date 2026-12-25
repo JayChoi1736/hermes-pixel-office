@@ -115,40 +115,37 @@ class Runs:
         # A card that was done and then archived has no station, but it still says when the run ended.
         counted = [row for row in mine if row["id"] in cards or row["completed_at"]]
         check = next((row for row in counted if row["id"] == final), None)
-        passed = check["completed_at"] or 0 if check and check["status"] in CLOSED else 0
-        if not cards or passed <= since and self._ends(db, final, passed, counted):
+        if not check:               # the run also waits for an open check that nobody adopted
+            counted += [row for row in rows if row["id"] == final and row["status"] not in CLOSED]
+        if not cards or self._is_past(counted, since):
             return None             # like most runs after a while, so save the work on its links
+        history = self._history(db, [row for row in mine if row["id"] in cards or row["id"] == final])
+        if check and check["status"] == "archived" and history[final]["reopened"]:
+            check = None
         places = route(tuple(cards), self._links(db, cards))
-        if check:
-            ahead = self._ahead(places, final) if final in cards else set()
+        if final:
+            ahead = self._ahead(places, final) if final in cards else self._reach(db, final, "child_id", "parent_id")
             later = self._reach(db, final, "parent_id", "child_id") - ahead - {final}
             counted = [row for row in counted if row["id"] not in later]
             if later & cards.keys():
                 cards = {card: row for card, row in cards.items() if card not in later}
                 places = route(tuple(cards), self._links(db, cards))
-        if not cards:
+        if not cards or self._is_past(counted, since):
             return None
-        over = self._ends(db, final, passed, counted)
-        if not over and (passed or not final):
-            final = self._last(places)              # nobody named the final check, or it is that of an earlier try
-        waiting = any(row["id"] == final and row["status"] not in CLOSED for row in rows)   # also a check that nobody adopted
-        end = passed if over else None if waiting else self._end(counted)
-        if end is not None and end <= since:
-            return None
+        end = self._end(counted)
         if not check and state.get("verify_id") and state["status"] != "completed":
             end = None              # nobody can say any more that the run is good
+        if not final or check and self._is_of_earlier_try(db, check, counted):
+            final = self._last(places)
         # The final check is the end of the line, also when somebody forgot to link a card to it.
         order = sorted(places, key=lambda card: card == final)
         deepest = max(depth for depth, _ in places.values())
-        returned = dict(db.execute(f"SELECT task_id, count(*) FROM task_events WHERE kind != 'heartbeat' AND "
-                                   f"kind = 'changes_requested' AND task_id IN ({self._marks(cards)}) GROUP BY task_id",
-                                   tuple(cards)).fetchall())
         status = "finished" if end else state["status"] if state.get("status") in HALTED else "running"
         return {"name": name, "title": self.names.get(name) or state.get("title", "").strip() or name, "status": status,
                 "finished": end or 0, "started": min(row["created_at"] or 0 for row in mine),
                 "final": final if final in cards else "",
                 "stations": [{"row": cards[card], "depth": deepest if card == final else places[card][0], "after": places[card][1],
-                              "returned": returned.get(card, 0)} for card in order]}
+                              "returned": history[card]["returned"], "begun": history[card]["begun"]} for card in order]}
 
     @staticmethod
     def _marks(values):
@@ -164,18 +161,32 @@ class Runs:
             (*cards, *cards)).fetchall()
         return tuple((row["parent"], row["child"]) for row in rows if row["parent"] in cards)
 
-    def _ends(self, db, check, passed, rows):
-        """Whether a final check that was done at this time ends the run. Cards that came since then are another try, but not
-        work that was put in front of the check and is done."""
-        if not passed:
-            return False
-        newer = {row["id"]: row for row in rows if (row["created_at"] or 0) >= passed and row["id"] != check}
-        return not newer or (all(row["status"] in CLOSED for row in newer.values())
-                             and newer.keys() <= self._reach(db, check, "child_id", "parent_id"))
+    def _history(self, db, rows):
+        """card -> how often review returned it, whether a bot has begun it, and whether somebody opened it again after it was
+        done. Only the events tell, because Hermes keeps the old times of a card that is opened again."""
+        found = {row["task_id"]: row for row in db.execute(
+            "SELECT task_id, sum(kind = 'changes_requested') AS returned, max((kind = 'claimed') * id) AS claimed, "
+            "max((kind IN ('claimed', 'status')) * id) AS opened, max((kind = 'completed') * id) AS done FROM task_events "
+            "WHERE kind != 'heartbeat' AND kind IN ('changes_requested', 'claimed', 'completed', 'status') "
+            f"AND task_id IN ({self._marks(rows)}) GROUP BY task_id", [row["id"] for row in rows])}
+        none = {"returned": 0, "claimed": 0, "opened": 0, "done": 0}
+        events = {row["id"]: (row, found.get(row["id"], none)) for row in rows}
+        return {card: {"returned": last["returned"], "begun": bool(row["started_at"]) and last["claimed"] >= last["done"],
+                       "reopened": 0 < last["done"] < last["opened"]} for card, (row, last) in events.items()}
+
+    def _is_of_earlier_try(self, db, check, rows):
+        """Whether cards came after this final check was done. Work that was put in front of it is not another try."""
+        done = check["status"] in CLOSED and check["completed_at"]
+        newer = {row["id"] for row in rows if done and (row["created_at"] or 0) >= done and row["id"] != check["id"]}
+        return bool(newer and newer - self._reach(db, check["id"], "child_id", "parent_id"))
+
+    def _is_past(self, rows, since):
+        end = self._end(rows)
+        return end is not None and end <= since
 
     @staticmethod
     def _end(rows):
-        """When the last card was done, or None while one is open."""
+        """When the last card was done, or None while one is open. A card that is open again still has its old time."""
         if any(row["status"] not in CLOSED for row in rows):
             return None
         return max(row["completed_at"] or 0 for row in rows)

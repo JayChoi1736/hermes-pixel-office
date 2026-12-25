@@ -244,17 +244,17 @@ class Records:
     def _station(self, board, place, known, asked):
         row = place["row"]
         card = known.get(f"{board.slug}/{row['id']}") or self._card(board, row)
-        state, train = self._stop(row, card["stage"], card["id"] in asked)
+        state, train = self._stop(row["status"], place["begun"], card["stage"], card["id"] in asked)
         return {**{key: value for key, value in card.items() if key != "order"}, "state": state, "train": train,
                 "depth": place["depth"], "after": [f"{board.slug}/{parent}" for parent in place["after"]],
                 "returned": place["returned"]}
 
     @staticmethod
-    def _stop(row, stage, asked):
+    def _stop(status, begun, stage, asked):
         """(what the station shows, whether a train is there). A train is a card that a bot has begun and not finished."""
-        if row["status"] in STUCK:
-            return "question" if asked else "blocked", bool(row["started_at"])
-        if stage == "waiting" and row["started_at"]:
+        if status in STUCK:
+            return "question" if asked else "blocked", begun
+        if stage == "waiting" and begun:
             return "development", True          # returned, unblocked or parked, and a bot goes on with it later
         return stage, stage in ("development", "review")
 

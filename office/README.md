@@ -85,11 +85,11 @@ The strip below the wall shows three runs, the oldest open ones first. "+N" open
 stays for 24 hours. Without a run there is no strip.
 
 - A train has the colour of its board, and the bot that has the card drives it. When the card is done, the train goes on
-  to the next card that starts.
+  to the next card that starts. A card that is open again after it was done has a train from the moment a bot starts it.
 - When review returns a card, its train rolls back a little and the number after "↩" goes up.
 - A red signal stands at a card that is blocked or has an open question, and its train stands at the station. Select the
   signal to read the reason.
-- When the last card is done, the train reaches the flag.
+- When the final check is done, its train rides to the flag. If another card was done last, a train just stands at the flag.
 
 Select a line to open its map. Cards that can run in parallel have tracks beside each other, and the tracks join where a
 card waits for several. The map leaves out a link that a longer path already implies. Select a station to open its card.
@@ -114,14 +114,14 @@ Every field is optional:
 
 The cards decide when a run ends, and not the file:
 
-- A run with a `verify_id` ends when that card is done. A card that is created later opens the run again, unless it
-  waits for the final check. If the final check waits for it, the run is open only until it is done.
-- A run without a `verify_id`, or one that was opened again, ends when all its cards are done.
-- If the final check is not a card of the run, or was archived before it was done, the line says that it is not there as
+- A run is open while one of its cards is open. It ended when the last of them was done. That is usually the final check.
+- A card that was done and is open again opens the run again, also if the final check is still done. A card that is created
+  after the final check does the same, unless it waits for the final check.
+- If the final check is not a card of the run, or was archived while it was open, the line says that it is not there as
   soon as all other cards are done. This run ends only if `status` is `completed`.
 
 A line disappears 24 hours after its run ended. It also disappears 24 hours after its last card was done if neither a card
-nor the final check is open.
+nor the final check is open. A card that nobody is going to do keeps the line there until you archive the card.
 
 Archiving a card that is done takes its station off the line, and nothing else. The line stays while it has another card,
 adopted cards included. To hide a run that you gave up, archive its cards and empty `adopted`. If you delete all cards of

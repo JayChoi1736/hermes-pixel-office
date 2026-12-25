@@ -118,10 +118,10 @@ function startRides(old, run, played, spare) {
     if (leaving) rides.delete(leaving);
     start({ kind: "go", train: station.id, from, to: station.id, card, age: leaving?.to === station.id ? leaving.age : 0 });
   };
-  for (const { id, train } of run.stations) {
+  for (const { id, train, state } of run.stations) {
     const kind = played.get(id);
     if (kind === "changes_requested" && train) start({ kind: "back", train: id, from: id, to: id, card: id });
-    if (kind !== "completed") continue;
+    if (kind !== "completed" || state !== "done") continue;         // it can be open again since then
     const next = started.findIndex(({ after }) => after.includes(id));
     const ahead = run.stations.find(({ state, after }) => state !== "done" && after.includes(id));
     if (run.finished && !old.finished && id === (run.final || id)) start({ kind: "finish", train: FLAG, from: id, to: FLAG, card: id });
