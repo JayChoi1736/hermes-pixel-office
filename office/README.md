@@ -89,13 +89,16 @@ stays for 24 hours. Without a run there is no strip.
 - When review returns a card, its train rolls back a little and the number after "↩" goes up.
 - A red signal stands at a card that is blocked or has an open question, and its train stands at the station. Select the
   signal to read the reason.
-- When the final check is done, its train rides to the flag. If another card was done last, a train just stands at the flag.
+- When the final check is done, its train rides to the flag, also while other cards are open. After the run has ended, a train
+  stays at the flag. If another card was done last, the train appears there without a ride. On a line without a final check,
+  the last card that is done sends its train to the flag.
 
 Select a line to open its map. Cards that can run in parallel have tracks beside each other, and the tracks join where a
 card waits for several. The map leaves out a link that a longer path already implies. Select a station to open its card.
 The address of an open map, such as `http://127.0.0.1:8113/#run=kite-shop/night-market`, opens the same map again.
 
-Trains share the limit of three animations with the papers. With reduced motion, trains stand at their stations.
+Trains share the limit of three animations with the papers. If more happens at once, a ride to the flag is chosen first.
+With reduced motion, trains stand at their stations.
 
 ### Add what the board does not know
 
@@ -116,7 +119,8 @@ The cards decide when a run ends, and not the file:
 
 - A run is open while one of its cards is open. It ended when the last of them was done. That is usually the final check.
 - A card that was done and is open again opens the run again, also if the final check is still done. A card that is created
-  after the final check does the same, unless it waits for the final check.
+  after the final check does the same, unless it waits for the final check. Several such cards that lead to one last card are
+  another try, and that last card is its final check.
 - If the final check is not a card of the run, or was archived while it was open, the line says that it is not there as
   soon as all other cards are done. This run ends only if `status` is `completed`.
 

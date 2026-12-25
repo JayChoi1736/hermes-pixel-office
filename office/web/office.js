@@ -656,7 +656,10 @@ function apply(next) {
   const first = !office;
   office = next;
   const fresh = newHandoffs(), free = MAX_PLAYS - playing - lines.riding(travelling);
-  const chosen = free > 0 ? fresh.slice(-free) : [];
+  const riders = new Set(office.lines.flatMap((run) => run.riders)), passes = ({ card, kind }) => kind === "completed" && riders.has(card);
+  // The newest ones are played, and before all others the one that sends a train to the flag.
+  const newest = [...fresh].sort((a, b) => passes(a) - passes(b)).slice(Math.max(0, fresh.length - free));
+  const chosen = fresh.filter((event) => newest.includes(event));
   const unread = new Set(office.boards.filter(({ ok }) => !ok).map(({ slug }) => slug));
   lines.follow(office.lines, office.now, new Map(chosen.map(({ card, kind }) => [card, kind])), free - chosen.length, unread);
   // Whoever gives a paper away is found before the new state takes the job off them. After several hand-offs at once

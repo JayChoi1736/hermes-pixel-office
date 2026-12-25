@@ -239,6 +239,7 @@ class Records:
         known, asked = {card["id"]: card for card in cards}, {question["card"] for question in questions}
         return [{**run, "id": f"{board.slug}/{run['name']}", "board": board.slug, "title": clean(run["title"], 60),
                  "final": f"{board.slug}/{run['final']}" if run["final"] else "",
+                 "riders": [f"{board.slug}/{card}" for card in run["riders"]],
                  "stations": [self._station(board, place, known, asked) for place in run["stations"]]} for run in found]
 
     def _station(self, board, place, known, asked):

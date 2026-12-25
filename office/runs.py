@@ -135,15 +135,25 @@ class Runs:
         end = self._end(counted)
         if not check and state.get("verify_id") and state["status"] != "completed":
             end = None              # nobody can say any more that the run is good
-        if not final or check and self._is_of_earlier_try(db, check, counted):
+        newer = self._newer(db, check, counted) if check else set()
+        if not final or newer:
             final = self._last(places)
+        # The cards whose trains ride to the flag when they are done: the final check, also if it is archived now, and the last
+        # card of another try. In a run without them it is the card that was done last.
+        riders = [check["id"]] if check else []
+        if newer or not state.get("verify_id"):
+            known = tuple(row["id"] for row in counted if row["id"] in newer or not check)
+            last = self._last(route(known, self._links(db, known)))
+            riders += [last] if last else []
+        if end and not riders:
+            riders = [max(cards, key=lambda card: (cards[card]["completed_at"] or 0, history[card]["done"]))]
         # The final check is the end of the line, also when somebody forgot to link a card to it.
         order = sorted(places, key=lambda card: card == final)
         deepest = max(depth for depth, _ in places.values())
         status = "finished" if end else state["status"] if state.get("status") in HALTED else "running"
         return {"name": name, "title": self.names.get(name) or state.get("title", "").strip() or name, "status": status,
                 "finished": end or 0, "started": min(row["created_at"] or 0 for row in mine),
-                "final": final if final in cards else "",
+                "final": final if final in cards else "", "riders": riders,
                 "stations": [{"row": cards[card], "depth": deepest if card == final else places[card][0], "after": places[card][1],
                               "returned": history[card]["returned"], "begun": history[card]["begun"]} for card in order]}
 
@@ -162,8 +172,8 @@ class Runs:
         return tuple((row["parent"], row["child"]) for row in rows if row["parent"] in cards)
 
     def _history(self, db, rows):
-        """card -> how often review returned it, whether a bot has begun it, and whether somebody opened it again after it was
-        done. Only the events tell, because Hermes keeps the old times of a card that is opened again."""
+        """card -> how often review returned it, whether a bot has begun it, which event says that it was done, and whether
+        somebody opened it again after that. Only the events tell, because Hermes keeps the old times of a card that is opened again."""
         found = {row["task_id"]: row for row in db.execute(
             "SELECT task_id, sum(kind = 'changes_requested') AS returned, max((kind = 'claimed') * id) AS claimed, "
             "max((kind IN ('claimed', 'status')) * id) AS opened, max((kind = 'completed') * id) AS done FROM task_events "
@@ -172,13 +182,14 @@ class Runs:
         none = {"returned": 0, "claimed": 0, "opened": 0, "done": 0}
         events = {row["id"]: (row, found.get(row["id"], none)) for row in rows}
         return {card: {"returned": last["returned"], "begun": bool(row["started_at"]) and last["claimed"] >= last["done"],
-                       "reopened": 0 < last["done"] < last["opened"]} for card, (row, last) in events.items()}
+                       "done": last["done"], "reopened": 0 < last["done"] < last["opened"]} for card, (row, last) in events.items()}
 
-    def _is_of_earlier_try(self, db, check, rows):
-        """Whether cards came after this final check was done. Work that was put in front of it is not another try."""
+    def _newer(self, db, check, rows):
+        """The cards of another try, which came after this final check was done, or none. Work that was put in front of the check
+        does not make another try."""
         done = check["status"] in CLOSED and check["completed_at"]
         newer = {row["id"] for row in rows if done and (row["created_at"] or 0) >= done and row["id"] != check["id"]}
-        return bool(newer and newer - self._reach(db, check["id"], "child_id", "parent_id"))
+        return newer and newer - self._reach(db, check["id"], "child_id", "parent_id")
 
     def _is_past(self, rows, since):
         end = self._end(rows)

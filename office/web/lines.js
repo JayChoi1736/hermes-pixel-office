@@ -16,7 +16,7 @@ const BURST = { w: 100, h: 70 };    // room for the confetti, in art pixels
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
 let hooks = null;                   // {colorOf, lookOf, openCard, openRuns}, from the office
-let runs = [], lastLook = 0;
+let runs = [], lastLook = 0;        // the `riders` of a run are the cards whose trains ride to the flag when they are done
 let openRun = null;                 // the id of the run on the map
 let lastTick = -1;
 const tracks = new Map();           // run -> its Track in the office
@@ -26,7 +26,7 @@ let mapTrack = null;
  * goes from 0 to 1. `card` is the one whose hand-off it belongs to, if it belongs to one.
  */
 const rides = new Set();
-const sparks = new Set();
+const sparks = new Set();           // the confetti after a ride to the flag: that ride with {view, canvas, confetti}
 
 // ---- what the records say ------------------------------------------------------------------------------------------
 
@@ -79,24 +79,29 @@ export const riding = (travelling) => [...rides].filter(({ card }) => !travellin
 export function follow(next, now, played, spare, unread) {
   const old = new Map(runs.map((run) => [run.id, run])), recent = now - lastLook < CATCH_UP;
   const kept = runs.filter(({ board }) => unread.has(board));
-  runs = kept.length || isCelebrating(next, old) ? inOldOrder([...next, ...kept], [...old.keys()]) : next;
+  runs = kept.length || isCelebrating(next, old, played) ? inOldOrder([...next, ...kept], [...old.keys()]) : next;
   lastLook = now;
+  const watched = runs.filter((run) => old.has(run.id) && isShown(run)), toFlag = new Set(watched.flatMap(({ riders }) => riders));
   if (recent && !still.matches)
-    for (const run of runs) if (old.has(run.id) && isShown(run)) spare -= startRides(old.get(run.id), run, played, spare);
+    for (const run of watched) spare -= startRides(old.get(run.id), run, played, spare, toFlag);
   for (const ride of rides) if (!canGoOn(ride)) rides.delete(ride);
 }
 
-/** Both stops are still there, and no signal is red: the train of a card that is stuck stands at its station. */
+/**
+ * Both stops are still there, and no signal is red: the train of a card that is stuck stands at its station. On the way
+ * to the flag only the card it comes from counts.
+ */
 function canGoOn(ride) {
   const run = runs.find(({ id }) => id === ride.run);
   const [from, to] = [ride.from, ride.to].map((stop) => run?.stations.find(({ id }) => id === stop));
-  return Boolean(from) && (ride.to === FLAG ? run.finished > 0 : Boolean(to) && !STUCK.includes(to.state));
+  return Boolean(from) && (ride.to === FLAG ? from.state === "done" : Boolean(to) && !STUCK.includes(to.state));
 }
 
-/** A finished run goes to the end of the list, or behind the "+N". Not before everybody has seen it reach the flag. */
-function isCelebrating(next, old) {
+/** A run that is finished or stopped goes to the end, or behind the "+N". Not before everybody has seen its train at the flag. */
+function isCelebrating(next, old, played) {
+  const passes = ({ riders }) => riders.some((id) => played.get(id) === "completed");
   return sparks.size > 0 || [...rides].some(({ kind }) => kind === "finish")
-    || next.some(({ id, finished }) => finished && old.has(id) && !old.get(id).finished);
+    || next.some((run) => old.has(run.id) && (passes(run) || (run.finished && !old.get(run.id).finished)));
 }
 
 function inOldOrder(next, ids) {
@@ -104,14 +109,17 @@ function inOldOrder(next, ids) {
   return [...next].sort((a, b) => placeOf(a) - placeOf(b));
 }
 
-/** Returns how many of the `spare` animations it used. */
-function startRides(old, run, played, spare) {
+/**
+ * Returns how many of the `spare` animations it used. A card can be in several runs, but its hand-off moves one train. The
+ * trains of the cards in `toFlag` ride to the flag, and not on in another run.
+ */
+function startRides(old, run, played, spare, toFlag) {
   const was = new Map(old.stations.map((station) => [station.id, station]));
   const started = run.stations.filter(({ id, train }) => train && was.has(id) && !was.get(id).train);
   const start = (ride) => {
     for (const other of rides) if (other.run === run.id && other.train === ride.train) rides.delete(other);
     rides.add({ run: run.id, age: 0, ...ride });
-    played.delete(ride.card);         // a card can be in several runs, but its hand-off moves one train
+    played.delete(ride.card);
   };
   const goOn = (station, from, card) => {
     const leaving = [...rides].find((ride) => ride.run === run.id && ride.kind === "leave" && ride.from === from);
@@ -124,13 +132,14 @@ function startRides(old, run, played, spare) {
     if (kind !== "completed" || state !== "done") continue;         // it can be open again since then
     const next = started.findIndex(({ after }) => after.includes(id));
     const ahead = run.stations.find(({ state, after }) => state !== "done" && after.includes(id));
-    if (run.finished && !old.finished && id === (run.final || id)) start({ kind: "finish", train: FLAG, from: id, to: FLAG, card: id });
+    if (run.riders.includes(id)) start({ kind: "finish", train: FLAG, from: id, to: FLAG, card: id });
+    else if (toFlag.has(id)) continue;
     else if (next >= 0) goOn(started.splice(next, 1)[0], id, id);
     else if (ahead) start({ kind: "leave", train: `${id} leaves`, from: id, to: ahead.id, card: id });
   }
   const done = new Set(run.stations.filter(({ state }) => state === "done").map(({ id }) => id));
-  const riders = started.map((station) => [station, station.after.filter((id) => done.has(id)).at(-1)]).filter(([, from]) => from);
-  const chosen = riders.slice(0, Math.max(0, spare));
+  const going = started.map((station) => [station, station.after.filter((id) => done.has(id)).at(-1)]).filter(([, from]) => from);
+  const chosen = going.slice(0, Math.max(0, spare));
   for (const [station, from] of chosen) goOn(station, from);
   return chosen.length;
 }
@@ -140,7 +149,9 @@ function trainsOf(run) {
   const trains = run.stations.filter(({ train, state }) => train || STUCK.includes(state))
     .map((station) => ({ key: station.id, at: station.id, station, train: station.train, stuck: STUCK.includes(station.state) }));
   const station = (id) => run.stations.find((item) => item.id === id);
-  if (run.finished) trains.push({ key: FLAG, at: FLAG, station: station(run.final) ?? run.stations.at(-1), train: true });
+  const passing = [...rides, ...sparks].find((ride) => ride.run === run.id && ride.train === FLAG && station(ride.from)?.state === "done");
+  const rider = station(passing?.from) ?? run.riders.map(station).findLast(Boolean) ?? run.stations.at(-1);
+  if (run.finished || passing) trains.push({ key: FLAG, at: FLAG, station: rider, train: true });
   for (const ride of rides)
     if (ride.run === run.id && ride.kind === "leave" && station(ride.from))
       trains.push({ key: ride.train, at: ride.from, station: station(ride.from), train: true });
@@ -170,7 +181,7 @@ class Track {
     const { v, w, h, spots, links, train } = layout, scaled = ({ x, y }) => ({ x: Math.round(x / v), y: Math.round(y / v) });
     const reached = new Map(run.stations.map((station) => [station.id, station]));
     const lines = links.map(({ from, to, points }) => ({ points: points.map(scaled),
-      passed: reached.get(from).state === "done" && (to === FLAG ? Boolean(run.finished) : isReached(reached.get(to))) }));
+      passed: reached.get(from).state === "done" && (to === FLAG ? run.finished > 0 || run.riders.includes(from) : isReached(reached.get(to))) }));
     this.box.style.setProperty("--v", `${v}px`);
     this.box.style.width = `${w}px`;
     this.box.style.height = `${h}px`;
@@ -232,10 +243,10 @@ class Track {
     return [...rides].find((ride) => ride.run === this.run.id && ride.train === key);
   }
 
-  celebrate() {
+  celebrate(ride) {
     const canvas = Object.assign(make("canvas", "sparks"), { width: BURST.w, height: BURST.h });
     this.box.append(canvas);
-    sparks.add({ view: this, run: this.run.id, canvas, confetti: new Confetti(BURST.w / 2, BURST.h / 2 - 12) });
+    sparks.add({ ...ride, view: this, canvas, confetti: new Confetti(BURST.w / 2, BURST.h / 2 - 12) });
     this.placeSparks();
   }
 
@@ -247,16 +258,14 @@ class Track {
 }
 
 export function frame(seconds, tick) {
-  const moving = new Set([...rides].map((ride) => ride.run)), views = [...tracks.values(), ...(mapTrack?.run.id === openRun ? [mapTrack] : [])];
+  const moving = new Set([...rides, ...sparks].map(({ run }) => run)), views = [...tracks.values(), ...(mapTrack?.run.id === openRun ? [mapTrack] : [])];
   for (const ride of rides) {
     ride.age += seconds / SECONDS[ride.kind];
     if (ride.age < (ride.kind === "leave" ? LEAVES_UNTIL : 1) && !still.matches) continue;
     rides.delete(ride);
     if (ride.kind === "finish" && !still.matches)
-      for (const view of views) if (view.run.id === ride.run) view.celebrate();
+      for (const view of views) if (view.run.id === ride.run) view.celebrate(ride);
   }
-  for (const view of views) if (tick !== lastTick || moving.has(view.run.id)) view.move(tick);
-  lastTick = tick;
   for (const spark of sparks) {
     const ctx = spark.canvas.getContext("2d");
     ctx.clearRect(0, 0, BURST.w, BURST.h);
@@ -264,6 +273,8 @@ export function frame(seconds, tick) {
     spark.canvas.remove();
     sparks.delete(spark);
   }
+  for (const view of views) if (tick !== lastTick || moving.has(view.run.id)) view.move(tick);
+  lastTick = tick;
 }
 
 // ---- the strip in the office ---------------------------------------------------------------------------------------
