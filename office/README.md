@@ -89,6 +89,7 @@ stays for 24 hours. Without a run there is no strip.
 - When review returns a card, its train rolls back a little and the number after "↩" goes up.
 - A red signal stands at a card that is blocked or has an open question, and its train stands at the station. Select the
   signal to read the reason.
+- On its way a train passes behind the stations, so their marks and texts stay visible.
 - When the final check is done, its train rides to the flag, also while other cards are open. After the run has ended, a train
   stays at the flag. If another card was done last, the train appears there without a ride. On a line without a final check,
   the last card that is done sends its train to the flag.
@@ -203,7 +204,8 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 python3 -m unittest discover -s office/tests -t .
 ```
 
-Two groups of tests need Node and are skipped without it: one checks that no station, train, or text overlaps on the lines
-and maps of many invented runs, and one plays hand-offs to the lines and checks how the trains move.
+Two groups of tests need Node and are skipped without it. One checks on the lines and maps of many invented runs that no
+station, train, or text overlaps another and that no track suggests a link that is not there. The other plays hand-offs to
+the lines and checks how the trains move.
 
 To see the same idle life twice, add a seed to the address, for example http://127.0.0.1:8113/?seed=7.
