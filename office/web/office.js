@@ -60,6 +60,8 @@ const cardOf = (id) => office.cards.find((card) => card.id === id);
 const boardOf = (slug) => office.boards.find((board) => board.slug === slug);
 const jobsOf = (profile) => office.jobs.filter((job) => job.profile === profile);
 const shortTicket = (ticket) => (ticket.length > 11 ? `…${ticket.slice(-10)}` : ticket);
+/** Work clothes over the normal look, while the job is a chat about the bots themselves. */
+const lookOf = ({ look, job }) => (job?.workshop ? { ...look, workshop: true } : look);
 const activityOf = (job) => say(`activity.${job?.activity ?? "idle"}`);
 
 function colorOf(slug) {
@@ -770,7 +772,7 @@ function stepBreaks() {
 }
 
 const atWork = (profile, seat) => people.find((person) => person.profile === profile && person.place === "desk"
-  && person.sits === seat && person.job && person.job.activity !== "quiet");
+  && person.sits === seat && person.job && person.job.activity !== "quiet" && !person.job.workshop);     // no cat under a hammer
 
 /** From the free floor to a place of the cat. It climbs a desk from the gap beside it and lies down on the keyboard. */
 function catWay({ nap, profile, seat }) {
@@ -881,9 +883,9 @@ function drawSeated(tick) {
       const owner = mine.find((person) => person.seat === seat && !person.leaving);
       if (sitting) {
         const activity = sitting.job?.activity ?? "idle", awake = !["idle", "quiet"].includes(activity);
-        const beat = tick + Number(sitting.key);
-        art.drawPerson(ctx, sitting.look, spot.sitX, spot.sitY + (awake && beat % 8 < 4 ? 1 : 0),
-          { hands: ["run", "write"].includes(activity) && beat % 2, nap: sitting.rest === "nap" });
+        const beat = tick + Number(sitting.key), hammers = sitting.job?.workshop === "changing";
+        art.drawPerson(ctx, lookOf(sitting), spot.sitX, spot.sitY + (awake && beat % 8 < 4 ? 1 : 0),
+          { hands: !hammers && ["run", "write"].includes(activity) && beat % 2, nap: sitting.rest === "nap" });
         if (sitting.rest === "nap") art.drawZs(ctx, spot.sitX, spot.sitY, beat);
       }
       const helpers = [...(owner?.helpers.values() ?? [])];
@@ -891,12 +893,14 @@ function drawSeated(tick) {
         art.drawHelper(ctx, helper.look, spot.desk + index * 6, spot.top, helper.out, (tick >> 2) % 2 === index ? 1 : 0));
       if (helpers.length > 2) art.drawNumber(ctx, `+${helpers.length - 2}`, spot.desk, spot.y + 7, "#e8c170");
       art.drawDesk(ctx, spot.desk, spot.y, owner?.job?.activity, tick);
+      if (sitting?.job?.workshop === "changing") art.drawHammer(ctx, sitting.look, spot.sitX, spot.sitY, tick);
     }
   }
   for (const person of people)
     if (person.place === "door" || person.place === "break") {
       const { x, y } = standing(person.place, person.stand);
-      art.drawPerson(ctx, person.look, x, y);
+      art.drawPerson(ctx, lookOf(person), x, y);
+      if (person.job?.workshop === "changing") art.drawHammer(ctx, person.look, x, y, tick);
       art.HOLDS[person.rest]?.(ctx, x, y, tick);
     }
   if (people.filter((person) => person.place === "break" && person.rest === "chat").length === 2)
@@ -964,7 +968,7 @@ function drawMoving(seconds, now) {
       ctx.rect(0, 0, room.w, person.clip);
       ctx.clip();
     }
-    art.drawPerson(ctx, person.look, person.x, person.y,
+    art.drawPerson(ctx, lookOf(person), person.x, person.y,
       move ? { step: Math.floor(now / move.pace), sad: move.sad } : {});
     if (move?.paper) art.drawPaper(ctx, person.x + 4, person.y + 6, move.paper);
     ctx.restore();
@@ -1081,6 +1085,7 @@ const PANELS = {
   async chats(body, { profile }) {
     const job = jobsOf(profile).find((item) => !item.card);
     if (!job) return PANELS.team(body, { profile });
+    if (job.workshop) body.append(make("p", "", say("panel.workshop")));
     section(body, "", job.chats.map((chat) => [`${chatName({ source: chat.source })} · ${activityOf(chat)}`, duration(chat.since)]));
     helperList(body, job);
     await recentActivities(body, profile, job.chats.map((chat) => chat.session));

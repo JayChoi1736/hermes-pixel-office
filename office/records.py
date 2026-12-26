@@ -38,6 +38,8 @@ ACTIVITY = {
     "delegate_task": "delegate", "vision_analyze": "look", "todo": "plan", "todo_list": "plan",
     "send_message": "message",
 }
+# Tools that are there to change something. A command may only look, and the office does not read commands.
+CHANGING = ("write_file", "patch", "skill_manage", "cronjob_manage", "discord_admin")
 ACTIVITY_PREFIX = (("web_", "research"), ("browser", "research"), ("kanban_", "card"), ("mcp__github__", "github"))
 TOOL_RUNNING = re.compile(r"(?:tool running|executing tool|sequential tool running \(\d+s\)|"
                           r"executing \d+ tools concurrently|concurrent tools running \(\d+s, \d+ remaining): ([\w-]+)")
@@ -402,7 +404,23 @@ class Records:
             if job:
                 job["helpers"].append({"id": row["id"], "since": row["started_at"],
                                        "activity": current_activity(row["last_activity_description"])})
+        self._mark_workshop(db, self.config.workshop.get(profile), chats)
         return list(jobs.values()) + self._one_seat(profile, list(chats.values()))
+
+    @staticmethod
+    def _mark_workshop(db, places, chats):
+        """Chats in one of these places, or in a thread there, are about the bots themselves: "changing" while the newest
+        message is the result of a tool that changes something, else "talking". Messages are used because Hermes saves
+        the status line of a session only once a minute."""
+        if not places or not chats:
+            return
+        for row in db.execute(f"SELECT id, chat_id, origin_json AS payload FROM sessions WHERE id IN "
+                              f"({','.join('?' * len(chats))})", list(chats)):
+            if row["chat_id"] in places or payload_of(row).get("parent_chat_id") in places:
+                last = db.execute("SELECT role, tool_name FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                                  (row["id"],)).fetchone()
+                changing = last and last["role"] == "tool" and last["tool_name"] in CHANGING
+                chats[row["id"]]["workshop"] = "changing" if changing else "talking"
 
     @staticmethod
     def _one_seat(profile, chats):
@@ -411,9 +429,11 @@ class Records:
             return []
         chats.sort(key=lambda chat: -chat["active"])
         same = len({chat["source"] for chat in chats}) == 1
+        marks = {chat["workshop"] for chat in chats if "workshop" in chat}
         return [{**chats[0], "id": f"chat:{profile}", "source": chats[0]["source"] if same else "other",
                  "since": min(chat["since"] for chat in chats), "helpers": [h for chat in chats for h in chat["helpers"]],
-                 "chats": [{key: chat[key] for key in ("source", "session", "activity", "since")} for chat in chats]}]
+                 "chats": [{key: chat[key] for key in ("source", "session", "activity", "since")} for chat in chats],
+                 **({"workshop": "changing" if "changing" in marks else "talking"} if marks else {})}]
 
     def _job(self, profile, row, now, run=None):
         active = (row["last_activity_at"] or row["started_at"]) if row else run["since"]

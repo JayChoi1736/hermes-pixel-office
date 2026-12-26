@@ -50,6 +50,7 @@ The plugin in the root of this repository also uses port 8113. Set another `port
   in the colour of its board. A blocked card has a red pin. A long column ends with "+N", which opens the full list.
 - Each bot has one area with its name. Each of its running cards has a worker there, with the paper on the desk and a
   speech bubble. All chats of a bot share one seat. A bot without work has one resting character.
+- A bot in a [workshop](#settings) chat wears a helmet and an orange vest, and swings a hammer while it changes something.
 - Subagents stand beside the seat of the job that started them.
 - A card that goes to review, comes back, or is finished is carried there once. At most three papers are on their way
   at the same time. The other changes appear at once. Loading the page replays nothing.
@@ -181,7 +182,14 @@ Every setting is optional. `--config FILE` selects another file, and relative fo
 | `ticket_pattern` | `\[([A-Z][A-Z0-9]*-\d+)\]` | Finds the ticket key in a title. It needs one group. |
 | `marks` | see `config.example.json` | How a comment starts when it is a question, a decision, a hold, or a reason |
 | `runs` | off | `prefix`, `folder`, and `names` (run to display name) of [runs](#follow-a-run-of-cards) |
+| `workshop` | off | Profile to a list of chat ids in which you work on the bots themselves |
 | `lan` | off | `enabled`, `port` (`8114`), and `hosts` of the phone page |
+
+A chat in a channel of `workshop`, or in a thread of that channel, puts its bot in work clothes for as long as the chat
+counts as a job. The hammer swings while the newest message of that chat is the result of `write_file`, `patch`,
+`skill_manage`, `cronjob_manage`, or `discord_admin`. The page never gets the chat ids.
+
+![Olive in work clothes swings a hammer](workshop.gif)
 
 A question is open while its card is in triage or blocked and no later comment starts with a decision mark. A hold hides
 the question until the card is blocked again. The office shows the text of a question only above its first `---` line.

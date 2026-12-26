@@ -60,6 +60,7 @@ class Config:
     marks: Marks = Marks()
     lan: Lan = Lan()
     runs: Runs = Runs()
+    workshop: dict = field(default_factory=dict)
 
 
 def _expect(ok, message):
@@ -116,6 +117,8 @@ def load(path: Path | None) -> Config:
     _expect(marks.question and marks.hold and marks.reason and marks.decision, "marks must not be empty")
     _expect(runs.prefix or runs == Runs(), "runs.prefix must say how the tenant of a run starts")
     _expect(all(isinstance(name, str) and name for name in runs.names.values()), "runs.names must map run to name")
+    _expect(all(isinstance(chats, list) and all(isinstance(chat, str) and chat for chat in chats)
+                for chats in config.workshop.values()), 'workshop must look like {"profile": ["chat id"]}')
     _expect(all(re.fullmatch(r"[A-Za-z0-9.-]+", host) for host in lan.hosts),
             "lan.hosts entries are host names or IPv4 addresses, without port and without https://")
     _expect(lan.hosts or not lan.enabled, "lan.hosts must name this computer when lan.enabled is true")

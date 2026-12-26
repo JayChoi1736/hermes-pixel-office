@@ -126,7 +126,7 @@ class People(OfficeCase):
         card = self.demo.card("shop", "one", "maker")
         self.demo.start(card, "maker")
         profile, helper = self.demo.helper(card, "web_search")
-        self.demo.on_profile(profile, ("INSERT INTO sessions VALUES ('deep','subagent','',?,?,NULL,?,'tool running: patch')",
+        self.demo.on_profile(profile, ("INSERT INTO sessions VALUES ('deep','subagent','',?,?,NULL,?,'tool running: patch',NULL,NULL)",
                                        (helper, self.clock(), self.clock())))
         [job] = self.state()["jobs"]
         self.assertEqual([h["activity"] for h in job["helpers"]], ["research", "write"])
@@ -175,6 +175,67 @@ class People(OfficeCase):
                                ("delegate_task: subagent running terminal (iteration 8)", "delegate"), (None, "think"),
                                ("tool running: mcp__github__get_commit", "github"), ("tool running: something_new", "tool")):
             self.assertEqual(current_activity(line), activity, line)
+
+
+class Workshop(OfficeCase):
+    settings = {"workshop": {"lead": ["bench-7001"]}}
+
+    def mark(self, profile="lead"):
+        return [job.get("workshop") for job in self.state()["jobs"] if job["profile"] == profile]
+
+    def test_a_chat_in_a_listed_place_or_a_thread_there_is_marked(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.assertEqual(self.mark(), ["talking"])
+        self.demo.end_session("lead", "bench")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        self.assertEqual(self.mark(), ["talking"])
+
+    def test_other_places_other_bots_and_cards_are_not_marked(self):
+        self.demo.chat("lead", "discord", "cafe", place="cafe-7002")
+        self.demo.chat("lead", "discord", "thread", place="thread-2", parent="cafe-7002")
+        self.demo.tool("lead", "cafe", "patch")
+        self.demo.chat("checker", "discord", "bench", place="bench-7001")
+        card = self.demo.card("shop", "one", "lead")
+        self.demo.start(card, "lead")
+        self.demo.work(card, "patch")
+        self.assertEqual((self.mark(), self.mark("checker")), ([None, None], [None]))
+
+    def test_one_listed_chat_of_two_marks_the_seat_and_only_its_tools_count(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.clock.sleep(1)
+        self.demo.chat("lead", "discord", "cafe", place="cafe-7002")
+        self.demo.tool("lead", "cafe", "patch")
+        self.assertEqual(self.mark(), ["talking"])
+        self.demo.tool("lead", "bench", "patch")
+        self.clock.sleep(1)
+        self.demo.tool("lead", "cafe", "read_file")
+        self.assertEqual(self.mark(), ["changing"])
+
+    def test_only_the_tools_that_are_there_to_change_something_count(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        for tool, mark in (("write_file", "changing"), ("terminal", "talking"), ("patch", "changing"), ("execute_code", "talking"),
+                           ("skill_manage", "changing"), ("read_file", "talking"), ("cronjob_manage", "changing"),
+                           ("discord", "talking"), ("discord_admin", "changing")):
+            self.demo.tool("lead", "bench", tool)
+            self.assertEqual(self.mark(), [mark], tool)
+        self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, content) VALUES ('bench','assistant','done')", ()))
+        self.assertEqual(self.mark(), ["talking"])
+
+    def test_a_chat_that_has_gone_quiet_is_not_marked(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.clock.sleep(200)
+        self.demo.chat("lead", "discord", "cafe", place="cafe-7002")
+        self.assertEqual(self.mark(), ["talking"])
+        self.clock.sleep(101)
+        self.assertEqual(self.mark(), [None])
+
+    def test_the_state_has_no_chat_id_and_without_the_setting_no_mark(self):
+        self.demo.chat("lead", "discord", "talk", place="thread-1", parent="bench-7001")
+        marked, plain = self.state(), Records(self.configure(), self.clock).state()
+        self.assertNotIn("bench-7001", json.dumps(marked))
+        self.assertNotIn("thread-1", json.dumps(marked))
+        self.assertEqual(marked["jobs"][0].pop("workshop"), "talking")
+        self.assertEqual(marked, plain)
 
 
 class Questions(OfficeCase):
@@ -332,7 +393,8 @@ class Settings(OfficeCase):
         for settings, words in (({"colour": 1}, "colour"), ({"profiles": []}, "profiles"), ({"port": "8113"}, "port"), ({"language": "xx"}, "language"),
                                 ({"projects": {"shop": {"color": "red"}}}, "shop"), ({"jira_base_url": "javascript:x"}, "jira"),
                                 ({"lan": {"enabled": True}}, "hosts"), ({"lan": {"hosts": ["https://a"]}}, "hosts"),
-                                ({"ticket_pattern": "("}, "ticket_pattern"), ({"marks": {"hold": ""}}, "marks")):
+                                ({"ticket_pattern": "("}, "ticket_pattern"), ({"marks": {"hold": ""}}, "marks"),
+                                ({"workshop": {"lead": "one"}}, "workshop"), ({"workshop": {"lead": [7]}}, "workshop")):
             with self.assertRaisesRegex(ConfigError, words):
                 self.configure(**settings)
 
