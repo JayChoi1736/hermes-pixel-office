@@ -750,6 +750,15 @@ class Trains(RunCase):
         self.look()
         self.assertEqual(self.trains()[1], {patch: (False, True)})
 
+    def test_a_card_that_comes_back_to_the_line_in_progress_does_not_ride(self):
+        self.demo.complete(self.cards["sew"])
+        self.demo.start(self.cards["dye"], "maker")
+        self.demo.set(self.cards["dye"], status="archived")
+        for status in ("archived", "archived", "running"):
+            self.demo.set(self.cards["dye"], status=status)
+            self.look()
+        self.assertEqual(self.trains()[-1], {"Dye": (False, False)})
+
     def test_a_card_that_gets_stuck_on_the_way_stands_at_its_station(self):
         self.demo.complete(self.cards["sew"])
         self.demo.start(self.cards["dye"], "maker")
@@ -775,6 +784,17 @@ class Trains(RunCase):
         self.demo.block(self.cards["sew"], "[BLOCKED] no thread")
         self.look()
         self.assertEqual(self.trains()[1:], [{"Sew": (False, True)}, {"Sew": (True, False)}])
+
+    def test_a_hand_off_between_two_cards_of_two_runs_is_played_in_one_of_them(self):
+        self.demo.run("shop", "tents", {"check": ("Check", ())})
+        self.demo.run_file("tents", adopted=[self.cards[key].split("/")[1] for key in ("sew", "dye")])
+        self.look()
+        self.demo.complete(self.cards["sew"])
+        self.demo.start(self.cards["dye"], "maker")
+        self.look()
+        shown = self.page(self.looks)[-1]
+        self.assertEqual({name: shown[f"shop/{name}"]["trains"][self.cards["dye"]]["places"] > 1 for name in ("kite", "tents")},
+                         {"kite": True, "tents": False})
 
     def test_the_cards_of_several_runs_move_no_more_than_three_trains(self):
         parts = {f"{step}{number}": (f"{step} {number}", (f"cut{number}",) if step == "sew" else ()) for step in ("cut", "sew") for number in range(3)}

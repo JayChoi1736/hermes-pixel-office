@@ -81,7 +81,9 @@ export function follow(next, now, played, spare, unread) {
   const kept = runs.filter(({ board }) => unread.has(board));
   runs = kept.length || isCelebrating(next, old, played) ? inOldOrder([...next, ...kept], [...old.keys()]) : next;
   lastLook = now;
-  const watched = runs.filter((run) => old.has(run.id) && isShown(run)), toFlag = new Set(watched.flatMap(({ riders }) => riders));
+  // A card can be in several runs, and its hand-off is played in the first of them: in the one on the open map.
+  const watched = runs.filter((run) => old.has(run.id) && isShown(run)).sort((a, b) => (b.id === openRun) - (a.id === openRun));
+  const toFlag = new Set(watched.flatMap(({ riders }) => riders));
   if (recent && !still.matches)
     for (const run of watched) spare -= startRides(old.get(run.id), run, played, spare, toFlag);
   for (const ride of rides) if (!canGoOn(ride)) rides.delete(ride);
@@ -110,12 +112,12 @@ function inOldOrder(next, ids) {
 }
 
 /**
- * Returns how many of the `spare` animations it used. A card can be in several runs, but its hand-off moves one train. The
+ * Returns how many of the `spare` animations it used. The hand-off of a card in several runs is played only once. The
  * trains of the cards in `toFlag` ride to the flag, and not on in another run.
  */
 function startRides(old, run, played, spare, toFlag) {
   const was = new Map(old.stations.map((station) => [station.id, station]));
-  const started = run.stations.filter(({ id, train }) => train && was.has(id) && !was.get(id).train);
+  const started = run.stations.filter(({ id, train }) => train && !was.get(id)?.train);
   const start = (ride) => {
     for (const other of rides) if (other.run === run.id && other.train === ride.train) rides.delete(other);
     rides.add({ run: run.id, age: 0, ...ride });
@@ -138,7 +140,10 @@ function startRides(old, run, played, spare, toFlag) {
     else if (ahead) start({ kind: "leave", train: `${id} leaves`, from: id, to: ahead.id, card: id });
   }
   const done = new Set(run.stations.filter(({ state }) => state === "done").map(({ id }) => id));
-  const going = started.map((station) => [station, station.after.filter((id) => done.has(id)).at(-1)]).filter(([, from]) => from);
+  // A card that was not on the line at the last look may have been in progress for long.
+  const onTheWay = new Set([...rides].filter(({ kind }) => kind === "go").map(({ to }) => to));
+  const going = started.filter(({ id }) => was.has(id) && !onTheWay.has(id))
+    .map((station) => [station, station.after.filter((id) => done.has(id)).at(-1)]).filter(([, from]) => from);
   const chosen = going.slice(0, Math.max(0, spare));
   for (const [station, from] of chosen) goOn(station, from);
   return chosen.length;
@@ -173,7 +178,8 @@ class Track {
     this.rails = make("canvas", "rails");
     this.stops = make("span", "stops");
     this.trains = make("span", "trains");
-    box.append(this.rails, this.stops, this.trains);
+    // A train on its way passes behind the marks and texts of the stations.
+    box.append(this.rails, this.trains, this.stops);
   }
 
   show(run, layout, createStop, updateStop) {
@@ -199,7 +205,7 @@ class Track {
   }
 
   move(tick) {
-    const { v, train } = this.layout, list = trainsOf(this.run);
+    const { v, train, lift } = this.layout, list = trainsOf(this.run);
     list.forEach((item) => Object.assign(item, this.positionOf(item)));
     sync(this.trains, list, ({ key }) => key, () => make("canvas"), (canvas, item) => {
       const { station } = item, className = `${item.train ? "train" : "signal"}${item.stuck ? " stuck" : ""}`;
@@ -208,8 +214,9 @@ class Track {
       canvas.dataset.card = station.id;
       canvas.title = sentence(shortTitle(station.title), stateText(station));
       const { x, y, left } = item, start = left ? x - (train.w - train.mid) * v : x - train.mid * v;
-      canvas.style.transform = `translate(${start}px, ${y - (train.h + 3) * v}px)${left ? " scaleX(-1)" : ""}`;
-      canvas.style.opacity = this.opacityOf(item, list);
+      canvas.style.transform = `translate(${start}px, ${y - (train.h + lift) * v}px)${left ? " scaleX(-1)" : ""}`;
+      const seen = this.opacityOf(item, list);
+      Object.assign(canvas.style, { opacity: seen, visibility: seen ? "" : "hidden" });       // what nobody sees takes no click
       const works = !item.stuck && item.key !== FLAG && this.run.status === "running" && !still.matches;
       const pose = { color: this.color, look: hooks.lookOf(station.profile), smoke: works ? tick >> 2 : undefined };
       const drawn = JSON.stringify([className, pose]);
@@ -330,6 +337,7 @@ function updateLine(line, run, layout, h, narrow) {
   line.classList.toggle("halted", ["stalled", "stopped"].includes(run.status));
   setText(name, run.title);
   setText(count, summaryOf(run));
+  count.title = summaryOf(run);       // a window of medium width cuts it off
   setText(title, words[0]);
   title.title = card ? words[0] : "";
   state.className = `state ${card?.state ?? (run.finished ? "done" : "waiting")}`;
@@ -375,11 +383,12 @@ function createStation() {
   return stop;
 }
 
-function updateStation(stop, run, station, { x, y }, { v, w, label }) {
-  const dot = 9 * v, left = label ? x - dot / 2 : x - LABEL / 2, [title, state, who, returned] = stop.lastElementChild.children;
-  Object.assign(stop.style, { left: `${left}px`, top: `${y - dot / 2}px`, width: `${label ? w - left - 8 : LABEL}px` });
+function updateStation(stop, run, station, { x, y }, { v, w, lift, label }) {
+  // The button is the mark, and the texts hang on it. Trains pass between them, and take the click there.
+  const left = x - (9 * v) / 2, box = stop.lastElementChild, [title, state, who, returned] = box.children;
+  Object.assign(stop.style, { left: `${left}px`, top: `${y - lift * v}px` });
   stop.classList.toggle("beside", Boolean(label));
-  stop.lastElementChild.style.left = label ? `${label - left}px` : "";
+  Object.assign(box.style, label ? { left: `${label - left}px`, width: `${w - label - 8}px` } : { left: "", width: `${LABEL}px` });
   stop.dataset.card = station.id;
   stop.title = station.title;
   setText(title, shortTitle(station.title));
@@ -420,6 +429,7 @@ export function start(given) {
   legend.append(returned);
   $("back").addEventListener("click", () => map.close());
   map.addEventListener("close", () => {
+    if (map.open) return;             // the browser says it late, and the map can be open again
     if (openRun) history.replaceState(null, "", location.pathname + location.search);
     openRun = null;
   });

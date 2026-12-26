@@ -113,12 +113,12 @@ canvas{position:absolute;left:0;top:0;image-rendering:pixelated}
 .track .trains canvas[width="16"]{width:calc(16*var(--v));height:calc(16*var(--v))}
 .track .sparks{z-index:2;width:calc(100*var(--v));height:calc(70*var(--v));pointer-events:none}
 .stops i,.stop>i,#legend i{background:#3d3155;border:var(--v) solid #15131f}
-.stops>i{position:absolute;width:calc(7*var(--v));height:calc(7*var(--v));transform:translate(-50%,-50%)}
+.stops>i{position:absolute;width:calc(7*var(--v));height:calc(7*var(--v));transform:translate(-50%,calc(-3*var(--v)))}
 i.done,.done>i{background:#5fce7a!important}
 i.development,.development>i{background:#fff!important}
 i.review,.review>i{background:#ffb677!important}
 i.blocked,.blocked>i,i.question,.question>i{background:#e0241b!important}
-.stops>i.hot{outline:2px solid #fff}
+.stops>i.hot{outline:2px solid #fff;outline-offset:-2px}
 
 #map{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#241c33;color:var(--ink)}
 #map[open]{display:flex;flex-direction:column}
@@ -126,9 +126,11 @@ i.blocked,.blocked>i,i.question,.question>i{background:#e0241b!important}
 #map-summary{margin:0;color:var(--dim)}
 #back{padding:3px 10px;border:2px solid #6b5c86;background:none}
 #field{flex:1;min-height:0;overflow:hidden auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding-bottom:12px}
-.stop{position:absolute;display:block;scroll-margin:80px 0 96px;padding:0;border:0;background:none;text-align:center;font-size:13px;line-height:17px}
-.stop>i{display:block;width:calc(9*var(--v));height:calc(9*var(--v));margin:0 auto}
-.stop>.label{display:block;padding-top:5px}
+.stop{position:absolute;display:block;width:calc(9*var(--v));height:calc(9*var(--v));scroll-margin:80px 0 96px;padding:0;border:0;background:none;text-align:center;font-size:13px;line-height:17px}
+.stop>i{display:block;width:100%;height:100%}
+.stop>.label{position:absolute;left:50%;top:100%;padding-top:5px;transform:translateX(-50%)}
+/* With an edge in the colour of the map they can be read while a train passes behind them. */
+.stop .title,.stop .state,.stop .who{text-shadow:1px 0 #241c33,-1px 0 #241c33,0 1px #241c33,0 -1px #241c33}
 .stop .title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;word-break:keep-all}
 .stop.waiting .title{color:var(--dim)}
 .stop.development .title,.stop.review .title,.stop.question .title,.stop.blocked .title{-webkit-line-clamp:2}
@@ -138,8 +140,7 @@ i.blocked,.blocked>i,i.question,.question>i{background:#e0241b!important}
 .stop .state:empty,.stop .who:empty{display:none}
 .stop:hover .title{text-decoration:underline}
 .stop.beside{text-align:left}
-.stop.beside>i{margin:0}
-.stop.beside>.label{position:absolute;right:0;top:50%;display:grid;grid-template-columns:auto auto 1fr;padding:0;transform:translateY(-50%)}
+.stop.beside>.label{top:50%;display:grid;grid-template-columns:auto auto 1fr;padding:0;transform:translateY(-50%)}
 .stop.beside .title{grid-column:1/-1;-webkit-line-clamp:2}
 /* The number of returns stays whole, and a long name gives way. */
 .stop.beside .state,.stop.beside .returned{margin-right:.7em}

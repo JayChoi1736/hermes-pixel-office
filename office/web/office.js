@@ -1144,7 +1144,7 @@ function listen() {
   for (const id of ["ask", "lead"]) $(id).addEventListener("click", () => openPanel({ kind: "questions" }));
   $("close").addEventListener("click", () => $("panel").close());
   $("panel").addEventListener("click", (event) => event.target === $("panel") && $("panel").close());
-  $("panel").addEventListener("close", () => (panel = null));
+  $("panel").addEventListener("close", () => $("panel").open || (panel = null));      // the browser says it late, and it can be open again
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
     if (office) tidy();

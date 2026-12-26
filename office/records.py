@@ -253,7 +253,7 @@ class Records:
     @staticmethod
     def _stop(status, begun, stage, asked):
         """(what the station shows, whether a train is there). A train is a card that a bot has begun and not finished."""
-        if status in STUCK:
+        if status == "blocked" or asked or (status == "triage" and begun):          # a new idea in triage only waits
             return "question" if asked else "blocked", begun
         if stage == "waiting" and begun:
             return "development", True          # returned, unblocked or parked, and a bot goes on with it later

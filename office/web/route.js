@@ -1,8 +1,9 @@
 // Where the stations, tracks and trains of a run are. Nothing here touches the page.
 // Lengths are CSS pixels, and `v` is one art pixel. A stop is {id, depth, after}: how many stops come before it on the
 // longest way, and the stops it directly waits for. The last stop is the flag.
-// Every layout is {v, w, h, train, spots: stop -> {x, y, left}, links: [{from, to, points}]}; at a spot with `left` the
-// line runs from right to left.
+// Every layout is {v, w, h, train, lift, spots: stop -> {x, y, left}, links: [{from, to, points}]}. At a spot with `left`
+// the train comes from the right. The wheels of the trains and the top of the marks are `lift` art pixels above the middle
+// of the track, so that a train stands on the mark of its station.
 
 /** The two trains in art pixels. `mid` is above the station, `pole` is from there to the flag, and `side` to its end. */
 export const FULL = { w: 30, h: 18, mid: 12, pole: 13, side: 21 }, SMALL = { w: 16, h: 16, mid: 6, pole: 7, side: 14 };
@@ -29,10 +30,10 @@ export function strip(stops, width, v) {
   const gap = across > 1 ? room(train) / (across - 1) : 0, rowH = (train.h + 8) * v, spots = new Map(), links = [];
   stops.forEach(({ id }, index) => {
     const row = Math.floor(index / across), left = row % 2 === 1, column = left ? across - 1 - (index % across) : index % across;
-    spots.set(id, { x: snap(train.side * v + column * gap, v), y: (row + 1) * rowH - 4 * v, left });
+    spots.set(id, { x: Math.floor(train.side + (column * gap) / v) * v, y: (row + 1) * rowH - 4 * v, left });
     if (index) links.push({ from: stops[index - 1].id, to: id, points: [spots.get(stops[index - 1].id), spots.get(id)] });
   });
-  return { v, w: width, h: rows * rowH, train, spots, links };
+  return { v, w: width, h: rows * rowH, train, lift: 3, spots, links };
 }
 
 const snap = (value, v) => Math.round(value / v) * v;
@@ -48,12 +49,15 @@ function columns(stops, width, v) {
   const gapOf = (a, b) => (a.stop && b.stop ? row : a.stop || b.stop ? Math.max(above, below) + 8 : (RAIL + 2) * v);
   const { layers, items, ways } = layersOf(stops);
   settle(layers, gapOf);
+  setApart(layers, gapOf, v);
 
   const hops = layers.slice(1).map((layer) => layer.flatMap((to) => to.before.map((from) => ({ from, to }))));
   const step = (RAIL + 2) * v, lanes = Math.max(1, ...hops.flatMap(trunksOf).map((trunk) => trunk.lane + 1));
   const pitch = LABEL + 16 + lanes * step, side = LABEL / 2 + 8;
   const fits = (turn) => Math.max(1, Math.floor((width - 2 * (side + turn)) / pitch) + 1);
-  const turn = fits(0) >= layers.length ? 0 : Math.max(...hops.map((gap) => groupsOf(gap).size)) * step + 8, bands = Math.ceil(layers.length / fits(turn));
+  // Outside the tracks of a turn there is room for half a train.
+  const outside = Math.max(...hops.map((gap) => groupsOf(gap).size)) * step + FULL.mid * v;
+  const turn = fits(0) >= layers.length ? 0 : outside, bands = Math.ceil(layers.length / fits(turn));
   const across = Math.ceil(layers.length / bands), free = width - 2 * (side + turn);
   const apart = across > 1 ? Math.min(pitch + 70, free / (across - 1)) : 0, start = side + turn + (free - (across - 1) * apart) / 2;
 
@@ -84,7 +88,7 @@ function columns(stops, width, v) {
     }).map(({ x, y }) => ({ x, y })),
   }));
   const spots = new Map(stops.map(({ id }) => [id, (({ x, y, left }) => ({ x, y, left }))(items.get(id))]));
-  return { v, w: width, h: bottom, train: FULL, spots, links };
+  return { v, w: width, h: bottom, train: FULL, lift: 4, spots, links };
 }
 
 /** The columns with their stops and the places of long links, and the way of each link over them. */
@@ -133,9 +137,31 @@ function settle(layers, gapOf) {
   for (const layer of layers) layer.sort((a, b) => a.y - b.y);
 }
 
-/** Positions as close as possible to the wanted ones that keep their distance: neighbours that are too close move as one. */
+/**
+ * Where the track to one stop would begin in that of an unlinked stop at the same height, they would seem to be linked. The
+ * order of the lanes avoids most of these places. At the others the stop behind moves down. The positions are whole steps of
+ * `v`, as in the picture, because the order of the lanes depends on them.
+ */
+function setApart(layers, gapOf, v) {
+  const room = (RAIL + 2) * v;
+  for (const layer of layers) {
+    place(layer, "before", gapOf);
+    for (let pass = 0; pass < 40; pass++) {
+      for (const item of layer) item.y = snap(item.y, v);
+      const trunks = trunksOf(layer.flatMap((to) => to.before.map((from) => ({ from, to }))));
+      const wrong = trunks.flatMap((trunk) => trunk.members.map(({ to }) => to).filter(({ y }) =>
+        trunks.some((other) => other !== trunk && other.lane >= trunk.lane && other.ins.some((from) => Math.abs(from - y) < room))));
+      if (!wrong.length) break;
+      for (const item of new Set(wrong)) item.y += room;
+      place(layer, null, gapOf);
+    }
+  }
+}
+
+/** Positions as close as possible to those of the stops on one side, or to the present ones, that keep their distance:
+ * neighbours that are too close move as one. */
 function place(layer, side, gapOf) {
-  const wanted = new Map(layer.map((item) => [item, item[side].length ? mean(item[side].map(({ y }) => y)) : item.y]));
+  const wanted = new Map(layer.map((item) => [item, item[side]?.length ? mean(item[side].map(({ y }) => y)) : item.y]));
   const order = [...layer].sort((a, b) => wanted.get(a) - wanted.get(b)), blocks = [];
   let offset = 0;
   order.forEach((item, index) => {
@@ -236,7 +262,9 @@ function rows(stops, width, v) {
     const a = spots.get(parent), b = spots.get(to[index]), x = xOf(lane);
     return { from: parent, to: to[index], points: [{ x: a.x, y: a.y }, { x, y: a.y }, { x, y: b.y }, { x: b.x, y: b.y }] };
   }));
-  return { v, w: width, h: top + (order.length - 1) * rowH + 9 * v, train: SMALL, spots, links, label: xOf(count - 1) + side + 4 * v };
+  const flag = order.at(-1).id, end = spots.get(flag);
+  end.left = links.some(({ to, points }) => to === flag && points[1].x > end.x);
+  return { v, w: width, h: top + (order.length - 1) * rowH + 9 * v, train: SMALL, lift: 4, spots, links, label: xOf(count - 1) + side + 4 * v };
 }
 
 /** An order in which what follows a stop comes right after it, as far as nothing else is missing. The end comes last. */
@@ -256,14 +284,14 @@ function rowOrder(stops) {
 
 // ---- on the way ----------------------------------------------------------------------------------------------------
 
-/** The points between two stops: over their link, or in the office over all stops between them. */
+/** The points between two stops: over their link, or over the stops between them. */
 export function wayBetween({ spots, links }, from, to) {
-  const direct = links.find((link) => link.from === from && link.to === to);
-  if (direct) return direct.points;
-  const first = links.findIndex((link) => link.from === from), last = links.findIndex((link) => link.to === to);
-  const steps = first >= 0 && last >= first ? links.slice(first, last + 1) : [];
-  const joined = steps.every((link, index) => !index || link.from === steps[index - 1].to);
-  return steps.length && joined ? steps.flatMap((link) => link.points) : [spots.get(from), spots.get(to)];
+  const reached = new Map([[from, null]]);        // stop -> the link that leads to it. The loop also visits what it adds.
+  for (const stop of reached.keys())
+    for (const link of links) if (link.from === stop && !reached.has(link.to)) reached.set(link.to, link);
+  const way = [];
+  for (let link = reached.get(to); link; link = reached.get(link.from)) way.unshift(...link.points);
+  return way.length ? way : [spots.get(from), spots.get(to)];
 }
 
 /** The point after the part `t` of the way, and whether it goes to the left there. */
