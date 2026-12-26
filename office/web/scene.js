@@ -161,6 +161,14 @@ export function drawHammer(ctx, look, x, y, tick) {
   }
 }
 
+/** The same hammer on the way: it goes up and down close to the body, because bubbles stand on both sides of the path. */
+export function drawCarriedHammer(ctx, look, x, y, tick) {
+  const top = y + (tick % 8 < 5 ? 2 : 5);
+  rect(ctx, x + 8, top + 2, 1, 4, "#b06d30");
+  rect(ctx, x + 7, top, 3, 2, "#c9d3e0");
+  rect(ctx, x + 7, top + 3, 2, 2, look.skin);
+}
+
 /** A helper rises from behind the desk: `out` goes from 0 (hidden) to 1. */
 export function drawHelper(ctx, look, x, deskTop, out, bob) {
   const height = Math.round(7 * out);

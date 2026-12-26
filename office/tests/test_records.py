@@ -218,7 +218,59 @@ class Workshop(OfficeCase):
                            ("discord", "talking"), ("discord_admin", "changing")):
             self.demo.tool("lead", "bench", tool)
             self.assertEqual(self.mark(), [mark], tool)
-        self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, content) VALUES ('bench','assistant','done')", ()))
+        self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('bench','assistant','done',?)",
+                                      (self.clock(),)))
+        self.assertEqual(self.mark(), ["talking"])
+
+    def test_the_tool_that_runs_now_counts_before_its_result(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        for tool, mark in (("patch", "changing"), ("terminal", "talking"), ("write_file", "changing"), ("read_file", "talking")):
+            self.clock.sleep(1)
+            self.demo.call("lead", "bench", tool)
+            self.assertEqual(self.mark(), [mark], f"{tool} runs")
+            self.clock.sleep(1)
+            self.demo.tool("lead", "bench", tool)
+            self.assertEqual(self.mark(), [mark], f"{tool} is done")
+
+    def test_several_calls_of_one_answer_count_one_after_the_other(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.call("lead", "bench", "terminal", "patch", "execute_code")
+        seen = self.mark()
+        for tool in ("terminal", "patch", "execute_code"):
+            self.demo.tool("lead", "bench", tool)
+            seen += self.mark()
+        self.assertEqual(seen, ["talking", "changing", "talking", "talking"])
+
+    def test_a_status_line_counts_when_it_is_newer_than_the_messages(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        def status(line):
+            self.clock.sleep(1)
+            self.demo.on_profile("lead", ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id='bench'",
+                                          (self.clock(), line)))
+            return self.mark()
+        self.assertEqual(status("tool running: patch"), ["changing"])
+        self.demo.tool("lead", "bench", "patch")
+        self.assertEqual(status("receiving stream response"), ["changing"])
+        self.assertEqual(status("tool running: terminal"), ["talking"])
+        self.assertEqual(status("terminal command running (30s elapsed)"), ["talking"])
+
+    def test_a_tool_behind_the_wrapper_counts_and_odd_calls_do_not(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        def ask(calls):
+            self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, timestamp, tool_calls) VALUES ('bench','assistant',?,?)",
+                                          (self.clock(), calls)))
+            return self.mark()
+        def wrapped(arguments):
+            return json.dumps([{"id": "one", "function": {"name": "tool_call", "arguments": arguments}}])
+        self.assertEqual(ask(wrapped('{"calls": [{"name": "cronjob_manage", "arguments": {}}]}')), ["changing"])
+        self.assertEqual(ask(wrapped('{"calls": [{"name": "browser_vault", "arguments": {"name": "patch"}}]}')), ["talking"])
+        for calls in (wrapped("patch"), wrapped("[]"), "patch", "", None, "{}", "[]", "[1, null]", '["patch"]', '[{"function": "patch"}]'):
+            self.assertEqual(ask(calls), ["talking"], calls)
+
+    def test_a_new_question_ends_a_call_that_never_got_a_result(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.call("lead", "bench", "patch")
+        self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, timestamp) VALUES ('bench','user',?)", (self.clock(),)))
         self.assertEqual(self.mark(), ["talking"])
 
     def test_a_chat_that_has_gone_quiet_is_not_marked(self):

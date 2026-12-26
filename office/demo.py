@@ -31,7 +31,7 @@ SESSION_TABLES = """
 CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, title TEXT, parent_session_id TEXT, started_at REAL,
   ended_at REAL, last_activity_at REAL, last_activity_description TEXT, chat_id TEXT, origin_json TEXT);
 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, tool_name TEXT,
-  timestamp REAL);
+  timestamp REAL, tool_calls TEXT, tool_call_id TEXT);
 """
 
 
@@ -162,13 +162,22 @@ class Demo:
         self.on_profile(profile, ("INSERT INTO sessions VALUES (?,?,?,NULL,?,NULL,?,'starting new turn',?,?)",
                                   (session, source, title, now, now, place, origin)))
 
+    def call(self, profile, session, *tools):
+        """The bot asks for these tools. Each runs until `tool` writes its result."""
+        now = self.clock()
+        calls = [{"id": f"{session}-{tool}", "function": {"name": tool, "arguments": "never shown"}} for tool in tools]
+        self.on_profile(profile, ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id=?",
+                                  (now, f"executing tool: {tools[0]}", session)),
+                        ("INSERT INTO messages (session_id, role, content, timestamp, tool_calls) "
+                         "VALUES (?,'assistant','never shown',?,?)", (session, now, json.dumps(calls))))
+
     def tool(self, profile, session, tool):
         now = self.clock()
         self.on_profile(profile, ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id=?",
                                   (now, f"tool running: {tool}" if tool else "receiving stream response", session)))
         if tool:
-            self.on_profile(profile, ("INSERT INTO messages (session_id, role, content, tool_name, timestamp) "
-                                      "VALUES (?,'tool','never shown',?,?)", (session, tool, now)))
+            self.on_profile(profile, ("INSERT INTO messages (session_id, role, content, tool_name, timestamp, tool_call_id) "
+                                      "VALUES (?,'tool','never shown',?,?,?)", (session, tool, now, f"{session}-{tool}")))
 
     def work(self, card, tool):
         self.tool(*self.sessions[card], tool)
@@ -435,8 +444,10 @@ def workshop(demo: Demo):
         demo.chat("lead", "discord", session, place="workshop-channel")
         yield 6
         for tool in ("read_file", "patch", "terminal", "skill_manage", "read_file"):
+            demo.call("lead", session, tool)
+            yield 6
             demo.tool("lead", session, tool)
-            yield 8
+            yield 2
         demo.end_session("lead", session)
         yield 60
 

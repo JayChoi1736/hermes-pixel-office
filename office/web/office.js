@@ -855,7 +855,7 @@ function frame(now) {
   if (tick !== drawn || growing) drawSeated(tick);
   drawn = tick;
   const moving = moves.size || flights.size || bursts.size || cat.goal || people.some((person) => person.place === "moving");
-  if (moving || movingDrawn) drawMoving(seconds, now);
+  if (moving || movingDrawn) drawMoving(seconds, now, tick);
   movingDrawn = Boolean(moving);
 }
 
@@ -946,7 +946,7 @@ function advance({ person, way, speed }, seconds) {
   return false;
 }
 
-function drawMoving(seconds, now) {
+function drawMoving(seconds, now, tick) {
   const ctx = $("moving").getContext("2d");
   ctx.clearRect(0, 0, room.w, room.h);
   const walking = new Map();
@@ -970,6 +970,7 @@ function drawMoving(seconds, now) {
     }
     art.drawPerson(ctx, lookOf(person), person.x, person.y,
       move ? { step: Math.floor(now / move.pace), sad: move.sad } : {});
+    if (person.job?.workshop === "changing") art.drawCarriedHammer(ctx, person.look, person.x, person.y, tick);
     if (move?.paper) art.drawPaper(ctx, person.x + 4, person.y + 6, move.paper);
     ctx.restore();
   }

@@ -40,6 +40,19 @@ ACTIVITY = {
 }
 # Tools that are there to change something. A command may only look, and the office does not read commands.
 CHANGING = ("write_file", "patch", "skill_manage", "cronjob_manage", "discord_admin")
+# The first call of the newest answer that has no result yet. SQLite takes only tool names out of the calls, so that the
+# office never holds a command. `tool_call` is Hermes' wrapper for tools that it loads on demand.
+OPEN_CALL = """
+WITH answer AS (SELECT id, session_id, CASE WHEN json_valid(tool_calls) THEN tool_calls ELSE '[]' END AS calls
+                FROM messages WHERE session_id=? AND role='assistant' ORDER BY id DESC LIMIT 1),
+     call AS (SELECT answer.id AS answer, session_id, key, json_extract(calls, fullkey || '.id') AS id,
+                     json_extract(calls, fullkey || '.function.name') AS tool,
+                     json_extract(calls, fullkey || '.function.arguments') AS arguments
+              FROM answer, json_each(answer.calls))
+SELECT tool, CASE WHEN tool='tool_call' AND json_valid(arguments) THEN json_extract(arguments, '$.calls[0].name') END AS inner
+FROM call WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id=call.session_id AND m.id > answer
+                            AND m.role='tool' AND m.tool_call_id=call.id)
+ORDER BY key LIMIT 1"""
 ACTIVITY_PREFIX = (("web_", "research"), ("browser", "research"), ("kanban_", "card"), ("mcp__github__", "github"))
 TOOL_RUNNING = re.compile(r"(?:tool running|executing tool|sequential tool running \(\d+s\)|"
                           r"executing \d+ tools concurrently|concurrent tools running \(\d+s, \d+ remaining): ([\w-]+)")
@@ -76,15 +89,19 @@ def activity_of(tool):
     return ACTIVITY.get(tool) or next((name for prefix, name in ACTIVITY_PREFIX if tool.startswith(prefix)), "tool")
 
 
-def current_activity(description):
-    """The activity behind Hermes' own status line of a session. Only the tool name is looked at."""
+def running_tool(description):
+    """The tool in Hermes' own status line of a session, or nothing."""
     description = description or ""
     if description.startswith("delegate_task"):
-        return "delegate"
+        return "delegate_task"
     if description.startswith("terminal command running"):
-        return "run"
+        return "terminal"
     found = TOOL_RUNNING.match(description)
-    return activity_of(found.group(1) if found else "")
+    return found.group(1) if found else ""
+
+
+def current_activity(description):
+    return activity_of(running_tool(description))
 
 
 def payload_of(row):
@@ -407,20 +424,32 @@ class Records:
         self._mark_workshop(db, self.config.workshop.get(profile), chats)
         return list(jobs.values()) + self._one_seat(profile, list(chats.values()))
 
-    @staticmethod
-    def _mark_workshop(db, places, chats):
-        """Chats in one of these places, or in a thread there, are about the bots themselves: "changing" while the newest
-        message is the result of a tool that changes something, else "talking". Messages are used because Hermes saves
-        the status line of a session only once a minute."""
+    def _mark_workshop(self, db, places, chats):
+        """Chats in one of these places, or in a thread there, are about the bots themselves: "changing" while the tool
+        in use is there to change something, else "talking"."""
         if not places or not chats:
             return
-        for row in db.execute(f"SELECT id, chat_id, origin_json AS payload FROM sessions WHERE id IN "
-                              f"({','.join('?' * len(chats))})", list(chats)):
+        for row in db.execute(f"SELECT id, chat_id, origin_json AS payload, last_activity_at, last_activity_description "
+                              f"FROM sessions WHERE id IN ({','.join('?' * len(chats))})", list(chats)):
             if row["chat_id"] in places or payload_of(row).get("parent_chat_id") in places:
-                last = db.execute("SELECT role, tool_name FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 1",
-                                  (row["id"],)).fetchone()
-                changing = last and last["role"] == "tool" and last["tool_name"] in CHANGING
-                chats[row["id"]]["workshop"] = "changing" if changing else "talking"
+                chats[row["id"]]["workshop"] = "changing" if self._tool_in_use(db, row) in CHANGING else "talking"
+
+    @staticmethod
+    def _tool_in_use(db, session):
+        """The tool that runs now, or that ran last if the bot has done nothing since. Hermes saves each call before the
+        tool starts and each result when it ends. The status line is saved only once a minute, so it counts only when
+        it is newer than the messages."""
+        last = db.execute("SELECT role, tool_name, timestamp FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                          (session["id"],)).fetchone()
+        if last and last["role"] in ("assistant", "tool"):
+            call = db.execute(OPEN_CALL, (session["id"],)).fetchone()
+            if call:
+                return call["inner"] or call["tool"]
+        if not last or (session["last_activity_at"] or 0) > (last["timestamp"] or 0):
+            tool = running_tool(session["last_activity_description"])
+            if tool:
+                return tool
+        return last["tool_name"] if last and last["role"] == "tool" else ""
 
     @staticmethod
     def _one_seat(profile, chats):

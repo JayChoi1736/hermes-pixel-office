@@ -186,8 +186,8 @@ Every setting is optional. `--config FILE` selects another file, and relative fo
 | `lan` | off | `enabled`, `port` (`8114`), and `hosts` of the phone page |
 
 A chat in a channel of `workshop`, or in a thread of that channel, puts its bot in work clothes for as long as the chat
-counts as a job. The hammer swings while the newest message of that chat is the result of `write_file`, `patch`,
-`skill_manage`, `cronjob_manage`, or `discord_admin`. The page never gets the chat ids.
+counts as a job. The hammer swings while the bot uses `write_file`, `patch`, `skill_manage`, `cronjob_manage`, or
+`discord_admin`, and stops when it calls another tool or answers. The page never gets the chat ids.
 
 ![Olive in work clothes swings a hammer](workshop.gif)
 
