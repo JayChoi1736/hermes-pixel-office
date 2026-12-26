@@ -1,10 +1,10 @@
-// Lays out invented runs of many shapes and sizes, and prints what overlaps, runs through a station, or leaves the page.
+// Lays out invented runs of many shapes and sizes, and prints what overlaps, runs through a station or the flag, or leaves the page.
 // test_runs.py starts it if this computer has Node.
 import { readFile } from "node:fs/promises";
 
 // Without a package.json, Node takes a .js file for an old kind of module. The page's own file is loaded as text instead.
 const source = await readFile(new URL("../web/route.js", import.meta.url), "utf8");
-const { LABEL, mapFor, strip } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+const { LABEL, mapFor, strip, wayBetween } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
 
 let state = 1;
 const dice = () => ((state = (state * 48271) % 2147483647) / 2147483647);
@@ -37,12 +37,22 @@ function stopsOf(shape, count, checked) {
 const box = (left, top, right, bottom) => ({ left, top, right, bottom });
 const meet = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
+/** The place of a straight track without its ends, where others may turn off. */
+function bed({ a, b }, v) {
+  const [x, y] = a.x === b.x ? [v, -v] : [-v, v];
+  return box(Math.min(a.x, b.x) - x, Math.min(a.y, b.y) - y, Math.max(a.x, b.x) + x, Math.max(a.y, b.y) + y);
+}
+
 function problemsOf({ v, w, h, train, spots, links, label }, stops, dot, kind) {
   const problems = [], boxes = [];
   for (const { id } of stops) {
     const { x, y, left } = spots.get(id), ahead = left ? train.mid : train.w - train.mid, half = (dot * v) / 2;
     boxes.push([id, "train", box(x - (train.w - ahead) * v, y - (train.h + 3) * v, x + ahead * v, y - 3 * v)]);
-    if (id === "flag") continue;
+    if (id === "flag") {
+      const pole = left ? x - (train.pole + 6) * v : x + train.pole * v;
+      boxes.push([id, "flag", box(pole, y - 13 * v, pole + 7 * v, y)]);
+      continue;
+    }
     boxes.push([id, "station", box(x - half, y - half, x + half, y + half)]);
     if (kind === "columns") boxes.push([id, "text", box(x - LABEL / 2, y + half, x + LABEL / 2, y + half + 73)]);
     if (kind === "rows") boxes.push([id, "text", box(label, y - 26, w - 8, y + 26)]);
@@ -52,6 +62,23 @@ function problemsOf({ v, w, h, train, spots, links, label }, stops, dot, kind) {
     for (const [other, otherName, b] of boxes.slice(index + 1))
       if ((id !== other || [name, otherName].includes("text")) && meet(a, b)) problems.push(`${name} ${id} on ${otherName} ${other}`);
   });
+  const tracks = links.flatMap(({ from, to, points }) => points.slice(1).map((b, index) => ({ from, to, a: points[index], b })))
+    .filter(({ a, b }) => a.x !== b.x || a.y !== b.y);
+  tracks.forEach((one, index) => {
+    const { from, to, a, b } = one;
+    if (a.x === b.x && (a.x < train.mid * v || a.x > w - train.mid * v))
+      problems.push(`a train from ${from} to ${to} leaves the page`);
+    for (const other of tracks.slice(index + 1))
+      if ((a.x === b.x) === (other.a.x === other.b.x) && new Set([from, to, other.from, other.to]).size === 4 && meet(bed(one, v), bed(other, v)))
+        problems.push(`links ${from} ${to} and ${other.from} ${other.to} are on one track`);
+  });
+  const toFlag = new Set(["flag"]);
+  for (const { id } of [...stops].reverse()) if (stops.some((next) => toFlag.has(next.id) && next.after.includes(id))) toFlag.add(id);
+  for (const id of toFlag) {
+    const way = wayBetween({ spots, links }, id, "flag");
+    if (way.some(({ x, y }, index) => index && x !== way[index - 1].x && y !== way[index - 1].y))
+      problems.push(`the way from ${id} to the flag leaves the track`);
+  }
   if (kind === "rows" && stops.some(({ id }) => id !== "flag" && spots.get(id).y >= spots.get("flag").y))
     problems.push("the flag is not at the end");
   const count = stops.reduce((sum, { after }) => sum + after.length, 0);
@@ -65,7 +92,8 @@ function problemsOf({ v, w, h, train, spots, links, label }, stops, dot, kind) {
       if (before.x !== point.x && before.y !== point.y) problems.push(`link ${from} ${to} is not straight`);
       if (thin.left < 0 || thin.right > w) problems.push(`link ${from} ${to} is not on the page`);
       for (const [id, name, other] of boxes)
-        if (name !== "train" && id !== from && id !== to && meet(thin, other)) problems.push(`link ${from} ${to} runs through ${name} ${id}`);
+        if (name !== "train" && (name === "flag" || (id !== from && id !== to)) && meet(thin, other))
+          problems.push(`link ${from} ${to} runs through ${name} ${id}`);
     });
   }
   return problems;

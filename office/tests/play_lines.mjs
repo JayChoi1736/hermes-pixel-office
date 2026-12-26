@@ -1,5 +1,6 @@
-// Plays states of the office to the lines without a browser. For each state it prints what every line says, how often
-// confetti began during the next second, and for each train its card, whether it has a red signal, and in how many places it was.
+// Plays states of the office to the lines without a browser. For each state it prints what every line says, its layers from
+// back to front, how often confetti began during the next second, and for each train its card, whether it has a red signal,
+// and in how many places it was.
 // test_runs.py starts it if this computer has Node: play_lines.mjs <copy of office/web with a package.json> < states
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -66,7 +67,8 @@ const shown = JSON.parse(readFileSync(0, "utf8")).map(({ state, played }) => {
         confetti.set(row, (confetti.get(row) ?? 0) + 1);
       }
   }
-  return Object.fromEntries(rows.map((row) => [row.dataset.key, { says: row.attributes["aria-label"], confetti: confetti.get(row) ?? 0, trains: Object.fromEntries(
+  return Object.fromEntries(rows.map((row) => [row.dataset.key, { says: row.attributes["aria-label"], confetti: confetti.get(row) ?? 0,
+    layers: row.querySelector(".track").children.map(({ className }) => className).filter((name) => name !== "sparks"), trains: Object.fromEntries(
     trainsOf(row).map((train) => [train.dataset.key, { card: train.dataset.card, red: train.className.includes("stuck"), places: places.get(train).size }])) }]));
 });
 console.log(JSON.stringify(shown));

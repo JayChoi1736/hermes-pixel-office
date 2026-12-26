@@ -133,12 +133,14 @@ class Stations(RunCase):
         self.demo.start(cards["sew"], "maker")
         self.demo.block(cards["sew"], "[QUESTION] Which thread?")
         self.demo.block(cards["dye"], "[BLOCKED] no dye")
-        self.demo.set(cards["fold"], status="triage")
-        self.assertEqual(self.shown(), {"Sew": "question", "Dye": "blocked", "Fold": "blocked", "Fly": "waiting", "Final check": "waiting"})
+        self.demo.set(cards["fold"], status="triage")             # an idea, and nobody has begun it
+        self.assertEqual(self.shown(), {"Sew": "question", "Dye": "blocked", "Fold": "waiting", "Fly": "waiting", "Final check": "waiting"})
         self.assertEqual([s["train"] for s in self.line()["stations"]], [True, False, False, False, False])
         self.clock.sleep(1)
         self.demo.comment(cards["sew"], "[ON HOLD] next week")
         self.assertEqual(self.shown()["Sew"], "blocked")
+        self.demo.set(cards["sew"], status="triage")              # Hermes moves a card there that is blocked again and again
+        self.assertEqual((self.shown()["Sew"], self.line()["stations"][0]["train"]), ("blocked", True))
 
     def test_a_card_that_was_begun_and_parked_keeps_its_train(self):
         cards = self.demo.run("shop", "kite", PLAN)
@@ -736,6 +738,17 @@ class Trains(RunCase):
         titles = {card: PLAN[key][0] for key, card in self.cards.items()}
         return [{titles.get(key, key): (train["red"], train["places"] > 1) for key, train in shown["shop/kite"]["trains"].items()}
                 for shown in self.page(self.looks)]
+
+    def test_trains_pass_behind_the_stations(self):
+        self.assertEqual(self.page(self.looks)[0]["shop/kite"]["layers"], ["rails", "trains", "stops"])
+
+    def test_a_card_that_is_created_and_started_between_two_looks_gets_the_train(self):
+        self.demo.complete(self.cards["sew"])
+        patch = self.demo.card("shop", "Patch", "maker", tenant="run-kite")
+        self.demo.link(self.cards["sew"], patch)
+        self.demo.start(patch, "maker")
+        self.look()
+        self.assertEqual(self.trains()[1], {patch: (False, True)})
 
     def test_a_card_that_gets_stuck_on_the_way_stands_at_its_station(self):
         self.demo.complete(self.cards["sew"])
