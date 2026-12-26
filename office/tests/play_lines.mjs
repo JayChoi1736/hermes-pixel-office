@@ -33,11 +33,12 @@ class Element {
   }
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener() {}
-  getContext() { return { clearRect() {}, fillRect() {} }; }
+  getContext() { return { clearRect() {}, fillRect() {}, measureText: () => ({ width: 0 }) }; }
 }
 
 const byId = new Map();
 globalThis.matchMedia = () => ({ matches: false });
+globalThis.getComputedStyle = () => ({});
 globalThis.addEventListener = () => {};
 globalThis.document = {
   documentElement: new Element(), activeElement: null, createElement: () => new Element(),

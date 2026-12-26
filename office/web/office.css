@@ -78,13 +78,18 @@ canvas{position:absolute;left:0;top:0;image-rendering:pixelated}
 .line:focus-visible,#lines .more:focus-visible{outline-offset:-3px}
 .line>span{min-width:0}
 .line .name,.line .title{overflow:hidden;font-weight:bold;white-space:nowrap;text-overflow:ellipsis}
-.line .name{grid-area:1/1;align-self:end}
-.line .count{grid-area:2/1;align-self:start}
+/* The halted text goes beside the count, or below it where it does not fit: three texts have room in the smallest line.
+   The longer of the two needs --em. In a column without room for that the indent gives way first, then the size of the letters.
+   The box of the name reaches into the line above, and must not take its clicks. */
+.line .head{--indent:clamp(0px,calc(var(--name) - var(--em)*1em),1.35em);grid-area:1/1/3;align-self:center;display:flex;flex-wrap:wrap;
+  align-content:space-evenly;column-gap:.8em;height:calc(25*var(--v));padding-left:var(--indent);line-height:calc(8*var(--v));pointer-events:none}
+.line .name{flex:0 0 calc(100% + var(--indent));margin:calc(-1.5*var(--v)) 0 calc(-1.5*var(--v)) calc(-1*var(--indent));line-height:var(--text)}
+.line .count,.line .halted{font-size:min(1em,calc(var(--name)/var(--em)));color:var(--dim);white-space:nowrap}
+.line .halted{color:var(--red)}
+.line .halted:empty{display:none}
 .line .title{grid-area:1/3;align-self:end}
 .line .state{grid-area:2/3;align-self:start}
 .line .name::before,#map-title::before{content:"";display:inline-block;width:.75em;height:.75em;margin-right:.6em;background:var(--paper)}
-.line .count{overflow:hidden;padding-left:1.35em;color:var(--dim);white-space:nowrap;text-overflow:ellipsis}
-.line.halted .count{color:var(--red)}
 .line .track{grid-area:1/2/3/3}
 .line .title,.line .state{padding-left:calc(6*var(--v))}
 .line .title{display:block}
@@ -95,8 +100,10 @@ canvas{position:absolute;left:0;top:0;image-rendering:pixelated}
 .line .also::before{content:"";height:100%}
 .line .also:empty{display:none}
 .narrow .line{display:flex;flex-wrap:wrap;align-content:center;column-gap:10px}
+.narrow .line .head{display:contents;line-height:inherit}
 .narrow .line .name,.narrow .line .title{flex:1 1 0}
-.narrow .line .count,.narrow .line .state{flex:none;max-width:62%;padding-left:0}
+.narrow .line .count,.narrow .line .halted{font-size:inherit}
+.narrow .line .state{flex:none;max-width:62%;padding-left:0}
 .narrow .line .title{padding-left:0}
 #lines .more{height:calc(var(--text) + 2*var(--v));color:var(--gold);font-weight:bold}
 .returned{flex:none;padding:0 .5em;background:#7a2438;color:#ffd3dc;font-weight:bold}

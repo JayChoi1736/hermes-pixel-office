@@ -16,6 +16,7 @@ const BURST = { w: 100, h: 70 };    // room for the confetti, in art pixels
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
 let hooks = null;                   // {colorOf, lookOf, openCard, openRuns}, from the office
+let ruler = null;                   // measures texts
 let runs = [], lastLook = 0;        // the `riders` of a run are the cards whose trains ride to the flag when they are done
 let openRun = null;                 // the id of the run on the map
 let lastTick = -1;
@@ -34,13 +35,12 @@ export const stationOf = (id) => runs.flatMap((run) => run.stations).find((stati
 export const linkTo = (run) => `#${new URLSearchParams({ run: run.id })}`;
 export const others = () => runs.slice(MOST_LINES);
 const countOf = (run, ...states) => run.stations.filter(({ state }) => states.includes(state)).length;
+const doneOf = (run) => say("run.done", { done: countOf(run, "done"), total: run.stations.length });
+const haltOf = ({ status }) => (["stalled", "stopped"].includes(status) ? say(`run.${status}`) : "");
 const isReached = ({ state, train }) => train || state === "done";
 const isShown = (run) => run.id === openRun || runs.indexOf(run) < MOST_LINES;
 
-export function summaryOf(run) {
-  const done = say("run.done", { done: countOf(run, "done"), total: run.stations.length });
-  return ["stalled", "stopped"].includes(run.status) ? `${done} · ${say(`run.${run.status}`)}` : done;
-}
+export const summaryOf = (run) => [doneOf(run), haltOf(run)].filter(Boolean).join(" · ");
 
 function stopsOf({ stations, final }) {
   const waited = new Set(stations.flatMap(({ after }) => after));
@@ -315,29 +315,32 @@ export function renderStrip(width, u) {
   for (const id of tracks.keys()) if (!plan.lines.some(({ run }) => run.id === id)) tracks.delete(id);
 }
 
+/** In em, in the font of the page. */
+const widthOf = (text) => ruler.measureText(text).width / 100;
+
 function createLine() {
   const line = button("line", (event) => {
     const stuck = event.target.closest(".stuck");
     if (stuck) hooks.openCard(stuck.dataset.card);
     else location.hash = linkTo({ id: line.dataset.key });
   });
-  line.append(make("span", "name"), make("span", "count"), make("span", "track"), make("span", "title"), make("span", "state"));
+  line.append(make("span", "head"), make("span", "track"), make("span", "title"), make("span", "state"));
+  line.firstElementChild.append(make("span", "name"), make("span", "count"), make("span", "halted"));
   line.lastElementChild.append(make("span"), make("span", "returned"), make("span", "also"));
   return line;
 }
 
 function updateLine(line, run, layout, h, narrow) {
   if (!tracks.has(run.id)) tracks.set(run.id, new Track(line.querySelector(".track")));
-  const [name, count, , title, state] = line.children, { card, more } = run.finished ? {} : currentOf(run);
+  const [head, , title, state] = line.children, { card, more } = run.finished ? {} : currentOf(run);
   const words = card ? [shortTitle(card.title), card.state === "waiting" ? say("run.next") : stateText(card)]
     : run.finished ? [say("run.finished"), clock(run.finished)] : [say("run.check"), say("run.missing")];
   const also = more ? say("run.also", { n: more }) : "", returned = card ? returnedText(card) : "";
   line.style.height = `${h}px`;
   line.style.setProperty("--paper", hooks.colorOf(run.board));
-  line.classList.toggle("halted", ["stalled", "stopped"].includes(run.status));
-  setText(name, run.title);
-  setText(count, summaryOf(run));
-  count.title = summaryOf(run);       // a window of medium width cuts it off
+  const texts = [run.title, doneOf(run), haltOf(run)];
+  texts.forEach((text, index) => setText(head.children[index], text));
+  head.style.setProperty("--em", Math.max(...texts.slice(1).map(widthOf)));
   setText(title, words[0]);
   title.title = card ? words[0] : "";
   state.className = `state ${card?.state ?? (run.finished ? "done" : "waiting")}`;
@@ -416,6 +419,8 @@ export function readAddress() {
 
 export function start(given) {
   hooks = given;
+  ruler = make("canvas").getContext("2d");
+  ruler.font = `100px ${getComputedStyle(document.body).fontFamily}`;
   const map = $("map"), legend = $("legend");
   $("lines").setAttribute("aria-label", say("run.lines"));
   setText($("back"), `← ${say("run.back")}`);
