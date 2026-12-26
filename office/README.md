@@ -187,7 +187,9 @@ Every setting is optional. `--config FILE` selects another file, and relative fo
 
 A chat in a channel of `workshop`, or in a thread of that channel, puts its bot in work clothes for as long as the chat
 counts as a job. The hammer swings while the bot uses `write_file`, `patch`, `skill_manage`, `cronjob_manage`, or
-`discord_admin`, and stops when it calls another tool or answers. The page never gets the chat ids.
+`discord_admin`, and stops when it calls another tool or answers. When one answer calls several tools, the first one
+without a result counts, and of a bundle that goes through `tool_call` the first name, because Hermes does not record
+which of them runs. The page never gets the chat ids.
 
 ![Olive in work clothes swings a hammer](workshop.gif)
 

@@ -250,9 +250,19 @@ class Workshop(OfficeCase):
             return self.mark()
         self.assertEqual(status("tool running: patch"), ["changing"])
         self.demo.tool("lead", "bench", "patch")
-        self.assertEqual(status("receiving stream response"), ["changing"])
+        self.assertEqual(self.mark(), ["changing"])
+        self.assertEqual(status("receiving stream response"), ["talking"])
         self.assertEqual(status("tool running: terminal"), ["talking"])
         self.assertEqual(status("terminal command running (30s elapsed)"), ["talking"])
+        for line, mark in (("terminal command running (30s elapsed)", "talking"), ("receiving stream response", "talking"),
+                           ("executing tool: patch", "changing"), ("sequential tool running (30s): tool_call", "changing"),
+                           ("tool completed: read_file (0.1s)", "changing")):
+            self.clock.sleep(1)
+            self.demo.call("lead", "bench", "patch")
+            self.assertEqual((self.mark(), status(line)), (["changing"], [mark]), line)
+        self.clock.sleep(1)
+        self.demo.call("lead", "bench", "patch")
+        self.assertEqual(self.mark(), ["changing"], "a newer call counts again")
 
     def test_a_tool_behind_the_wrapper_counts_and_odd_calls_do_not(self):
         self.demo.chat("lead", "discord", "bench", place="bench-7001")

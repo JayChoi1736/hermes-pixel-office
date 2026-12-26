@@ -345,6 +345,7 @@ function render() {
   lines.renderStrip(room.strip ? room.strip.w * room.size : 0, room.size);
   lines.renderMap();
   for (const [index, stage] of STAGES.entries()) renderColumn($("wall").children[index], stage);
+  tracks = workshopTracks();
   sync($("teams"), [...teams.values()], (team) => team.profile, createTeam, updateTeam);
   const lead = leadAtDoor(), count = office.questions.length;
   $("lead").hidden = !lead;
@@ -405,6 +406,23 @@ function updatePaper(paper, card, away) {
   paper.setAttribute("aria-label", card.blocked ? `${label} ${say("card.blocked")}` : label);
 }
 
+/**
+ * The gaps between the seats that a bot in work clothes uses: the line of the grid they are on, and how far down they go.
+ * Texts beside them stay narrower for as long as the bot wears the clothes, so that it never walks over a label.
+ */
+let tracks = [];
+
+function workshopTracks() {
+  return people.filter((person) => person.job?.workshop).flatMap((person) => {
+    const way = [...moves].find((move) => move.person === person)?.way ?? [];
+    const seats = [person.seat, person.sits].filter((seat) => seat !== undefined);
+    return [...way, ...seats.map((seat) => gapBeside(person.profile, seat))].map((point) => point())
+      .filter(({ y }) => y > room.walkY).map(({ x, y }) => ({ line: Math.round((x + 4 - room.x0) / room.cell), y }));
+  });
+}
+
+const isTrack = (line, y) => tracks.some((track) => track.line === line && track.y > y);
+
 function createTeam({ profile }) {
   const area = make("section", "team"), openTeam = () => openPanel({ kind: "team", profile });
   const sign = button("sign", openTeam);
@@ -419,6 +437,10 @@ function updateTeam(element, { profile, name }) {
   const hidden = jobs.length - seated.filter((person) => person.job).length;
   const [sign, more, seats] = element.children;
   put(element, room.x0 + area.column * room.cell, area.y, area.across * room.cell, area.h);
+  const inner = Array.from({ length: area.across }, (_, index) => index + 1).find((line) => isTrack(area.column + line, area.y));
+  const left = isTrack(area.column, area.y) ? 5 : 3, right = inner ? inner * room.cell - 5 : area.across * room.cell - 3;
+  Object.assign(sign.style, { left: `${left * room.size}px`, maxWidth: `${(right - left) * room.size}px` });
+  more.style.right = `${(isTrack(area.column + area.across, area.y) ? 5 : 3) * room.size}px`;
   setText(sign.firstElementChild, name);
   setText(sign.lastElementChild, jobs.length > 1 ? count : "");
   sign.setAttribute("aria-label", `${name}. ${jobs.length > 1 ? count : activityOf(jobs[0])}`);
@@ -452,6 +474,8 @@ function updateSeat(seat, person) {
   put(seat, spot.x + 1 - room.x0 - area.column * room.cell, spot.y - area.y, room.cell - 2, art.ROW - 1);
   seat.style.setProperty("--desk", `${(spot.desk - spot.x) * room.size}px`);
   seat.dataset.card = job?.card ?? "";
+  const line = area.column + (person.seat % room.wide);
+  seat.classList.toggle("narrow", isTrack(line, spot.y) || isTrack(line + 1, spot.y));
   bubble.className = `bubble ${job?.activity ?? "idle"}`;
   bubble.hidden = !job && person.place !== "desk";
   setText(bubble, activityOf(job));
@@ -958,10 +982,9 @@ function drawMoving(seconds, now, tick) {
     moves.delete(move);
     move.done(true);
   }
-  for (const person of people) {
-    if (person.place !== "moving") continue;
+  const drawWalker = (person) => {
     const move = walking.get(person);
-    if (move?.wait > 0) continue;         // still outside
+    if (move?.wait > 0) return;           // still outside
     ctx.save();
     if (person.clip) {          // behind the desk only the upper half shows
       ctx.beginPath();
@@ -973,8 +996,11 @@ function drawMoving(seconds, now, tick) {
     if (person.job?.workshop === "changing") art.drawCarriedHammer(ctx, person.look, person.x, person.y, tick);
     if (move?.paper) art.drawPaper(ctx, person.x + 4, person.y + 6, move.paper);
     ctx.restore();
-  }
+  };
+  const walkers = people.filter((person) => person.place === "moving");
+  walkers.filter((person) => !person.job?.workshop).forEach(drawWalker);
   if (cat.goal) art.drawCat(ctx, cat.x, cat.y, { left: cat.left, step: Math.floor(now / 140) });
+  walkers.filter((person) => person.job?.workshop).forEach(drawWalker);       // nobody covers the hammer
   for (const flight of flights) {
     flight.age += seconds / 0.6;
     const t = Math.min(1, flight.age), from = flight.from(), to = flight.to();

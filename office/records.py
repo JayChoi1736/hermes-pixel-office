@@ -438,17 +438,18 @@ class Records:
     def _tool_in_use(db, session):
         """The tool that runs now, or that ran last if the bot has done nothing since. Hermes saves each call before the
         tool starts and each result when it ends. The status line is saved only once a minute, so it counts only when
-        it is newer than the messages."""
+        it is newer than the messages. Then it also ends a tool, because the bot reads or writes an answer."""
         last = db.execute("SELECT role, tool_name, timestamp FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 1",
                           (session["id"],)).fetchone()
+        status = session["last_activity_description"] or ""
+        newer = not last or (session["last_activity_at"] or 0) > (last["timestamp"] or 0)
+        # These two do not say what runs now: the next call may have started, or the wrapper hides the name.
+        if newer and running_tool(status) != "tool_call" and not status.startswith("tool completed"):
+            return running_tool(status)
         if last and last["role"] in ("assistant", "tool"):
             call = db.execute(OPEN_CALL, (session["id"],)).fetchone()
             if call:
                 return call["inner"] or call["tool"]
-        if not last or (session["last_activity_at"] or 0) > (last["timestamp"] or 0):
-            tool = running_tool(session["last_activity_description"])
-            if tool:
-                return tool
         return last["tool_name"] if last and last["role"] == "tool" else ""
 
     @staticmethod
