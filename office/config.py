@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import MISSING, dataclass, field, fields
+from dataclasses import MISSING, dataclass, field, fields, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -33,6 +33,17 @@ class Lan:
 
 
 @dataclass(frozen=True)
+class Runs:
+    """Cards whose tenant starts with `prefix` are one run each. `folder` may have a <name>/state.json for it."""
+    prefix: str = ""
+    folder: str = ""
+    names: dict = field(default_factory=dict)
+
+
+NESTED = (Marks, Lan, Runs)
+
+
+@dataclass(frozen=True)
 class Config:
     folder: Path
     title: str = "Hermes Pixel Office"
@@ -48,6 +59,7 @@ class Config:
     ticket_pattern: str = r"\[([A-Z][A-Z0-9]*-\d+)\]"
     marks: Marks = Marks()
     lan: Lan = Lan()
+    runs: Runs = Runs()
 
 
 def _expect(ok, message):
@@ -64,7 +76,7 @@ def _checked(cls, data, where):
     for key, value in data.items():
         _expect(key in kinds, f"{where}: unknown setting {key!r}")
         kind = JSON_TYPES.get(kinds[key], kinds[key])
-        _expect(kind in (Marks, Lan) or type(value) is kind, f"{where}: {key} must be {TYPE_NAMES.get(kind)}")
+        _expect(kind in NESTED or type(value) is kind, f"{where}: {key} must be {TYPE_NAMES.get(kind)}")
         if kind is list:
             _expect(all(isinstance(item, str) and item for item in value), f"{where}: {key} must be a list of texts")
             value = tuple(value)
@@ -86,7 +98,10 @@ def load(path: Path | None) -> Config:
     boards = folder / Path(data.pop("boards_dir", home / "kanban" / "boards")).expanduser()
     marks = Marks(**_checked(Marks, data.pop("marks", {}), "marks"))
     lan = Lan(**_checked(Lan, data.pop("lan", {}), "lan"))
-    config = Config(folder=folder, hermes_home=home, boards_dir=boards, marks=marks, lan=lan, **data)
+    runs = Runs(**_checked(Runs, data.pop("runs", {}), "runs"))
+    if runs.folder:
+        runs = replace(runs, folder=str(folder / Path(runs.folder).expanduser()))
+    config = Config(folder=folder, hermes_home=home, boards_dir=boards, marks=marks, lan=lan, runs=runs, **data)
 
     _expect(config.language in LANGUAGES, f"language must be one of {', '.join(LANGUAGES)}")
     _expect(0 <= config.port < 65536 and 0 <= lan.port < 65536, "a port must be between 0 and 65535")
@@ -99,6 +114,8 @@ def load(path: Path | None) -> Config:
     _expect(not config.jira_base_url or re.match(r"https?://[^/]", config.jira_base_url),
             "jira_base_url must start with https:// or http://")
     _expect(marks.question and marks.hold and marks.reason and marks.decision, "marks must not be empty")
+    _expect(runs.prefix or runs == Runs(), "runs.prefix must say how the tenant of a run starts")
+    _expect(all(isinstance(name, str) and name for name in runs.names.values()), "runs.names must map run to name")
     _expect(all(re.fullmatch(r"[A-Za-z0-9.-]+", host) for host in lan.hosts),
             "lan.hosts entries are host names or IPv4 addresses, without port and without https://")
     _expect(lan.hosts or not lan.enabled, "lan.hosts must name this computer when lan.enabled is true")

@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 from office import lan
 from office.config import HERE, LANGUAGES
-from office.server import COOKIE, App, LanServer, LocalServer
+from office.server import COOKIE, FILES, App, LanServer, LocalServer
 from office.tests import Clock, OfficeCase
 
 PASSWORD = "paper moon over the cafe"
@@ -96,7 +96,7 @@ class LanPage(ServerCase):
 
     def test_nothing_but_the_login_form_without_a_session(self):
         self.assertEqual(self.ask("GET", "/").headers["Location"], "/login")
-        for path in ("/state", "/text", "/office.js", "/scene.js", "/office.css", "/card?id=a/b", "/bot?profile=maker", "/x"):
+        for path in ("/state", "/text", *(set(FILES) - {"/"}), "/card?id=a/b", "/bot?profile=maker", "/x"):
             answer = self.ask("GET", path)
             self.assertEqual((answer.status, answer.text), (401, "login needed"), path)
             self.assertEqual(self.ask("GET", path, Cookie=f"{COOKIE}=guess").status, 401, path)
@@ -230,7 +230,14 @@ class LanRules(OfficeCase):
         self.assertEqual(attempts.try_login("somebody new", lambda: "yes"), ("yes", 0))
 
 
+SCRIPTS = "".join(path.read_text(encoding="utf-8") for path in sorted((HERE / "web").glob("*.js")))
+
+
 class Page(unittest.TestCase):
+    def test_every_script_that_a_script_needs_is_served(self):
+        self.assertLessEqual({f"/{name}" for name in re.findall(r'from "\./(\w+\.js)"', SCRIPTS)} | {"/office.js"}, set(FILES))
+        self.assertTrue(all((HERE / "web" / name).is_file() for name, _ in FILES.values()))
+
     def test_every_text_exists_in_every_language(self):
         texts = {name: json.loads(path.read_text(encoding="utf-8")) for name, path in LANGUAGES.items()}
         english = texts["en"]
@@ -238,15 +245,13 @@ class Page(unittest.TestCase):
             self.assertEqual(sorted(table), sorted(english), name)
             for key, text in table.items():
                 self.assertEqual(set(re.findall(r"\{\w+\}", text)), set(re.findall(r"\{\w+\}", english[key])), f"{name} {key}")
-        script = (HERE / "web/office.js").read_text(encoding="utf-8")
-        used = set(re.findall(r"""["'`]((?:header|panel|card|team|stage|source|step|log|activity)\.\w+)["'`]""", script))
+        used = set(re.findall(r"""["'`]((?:header|panel|card|team|stage|source|step|log|activity|run|stop)\.\w+)["'`]""", SCRIPTS))
         self.assertLessEqual(used, set(english))
-        unused = {key for key in english if key not in used and not re.match(r"(stage|source|step|log|activity|login)\.", key)}
+        unused = {key for key in english if key not in used and not re.match(r"(stage|source|step|log|activity|login|stop)\.|run\.(stalled|stopped)", key)}
         self.assertEqual(unused, set())
 
     def test_card_text_never_becomes_markup(self):
-        script = (HERE / "web/office.js").read_text(encoding="utf-8")
-        self.assertNotRegex(script, r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b")
+        self.assertNotRegex(SCRIPTS, r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b")
 
 
 if __name__ == "__main__":

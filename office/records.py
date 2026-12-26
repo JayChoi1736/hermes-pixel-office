@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
+from .runs import COLUMNS, Runs
 
 DONE_SECONDS = 24 * 3600       # how long a finished card stays on the wall
 ACTIVE_SECONDS = 300           # a session without a sign of life for this long is not shown as working
@@ -24,6 +25,7 @@ LONG = 4000                    # no real title or question is this long; the pag
 WAITING = ("blocked", "ready", "todo", "scheduled", "triage")   # also the order on the wall
 STAGES = ("waiting", "development", "review", "done")
 HANDOFFS = ("review_requested", "changes_requested", "completed")
+STUCK = ("triage", "blocked")
 BLOCKS = ("blocked", "block_loop_detected", "gave_up")
 TIMELINE = {"created": "created", "claimed": "started", "review_requested": "sent", "changes_requested": "returned",
             "unblocked": "unblocked", "completed": "completed", "dependency_wait": "depends", "review_reopened": "reopened",
@@ -126,6 +128,7 @@ class Records:
     def __init__(self, config: Config, clock=time.time):
         self.config, self.clock = config, clock
         self.ticket = re.compile(config.ticket_pattern)
+        self.runs = Runs(config.runs)
 
     # -- where things are ---------------------------------------------------------------------------------------
 
@@ -172,7 +175,7 @@ class Records:
 
     def state(self):
         now = self.clock()
-        boards, cards, runs, handoffs, questions, cursors = [], [], [], [], [], {}
+        boards, cards, runs, lines, handoffs, questions, cursors = [], [], [], [], [], [], {}
         for board in self.boards():
             entry = {"slug": board.slug, "name": board.name, "color": board.color, "ok": True}
             boards.append(entry)
@@ -186,13 +189,15 @@ class Records:
             cursors[board.slug] = part["cursor"]
             cards += part["cards"]
             runs += part["runs"]
+            lines += part["lines"]
             handoffs += part["handoffs"]
             questions += part["questions"]
         cards.sort(key=lambda card: card.pop("order"))
         handoffs.sort(key=lambda item: item["at"])
+        lines.sort(key=self._line_order)
         return {"now": now, "stages": {stage: sum(card["stage"] == stage for card in cards) for stage in STAGES},
                 "boards": boards, "cards": cards, "jobs": self._jobs(runs, now), "handoffs": handoffs,
-                "cursors": cursors, "questions": questions, "residents": self._residents(), "lead": self.config.lead}
+                "cursors": cursors, "questions": questions, "lines": lines, "residents": self._residents(), "lead": self.config.lead}
 
     def _residents(self):
         names = dict(self.config.profiles)
@@ -202,24 +207,64 @@ class Records:
 
     def _board(self, db, board, now):
         cards, runs, statuses = [], [], {}
-        rows = db.execute("SELECT id, title, status, assignee, priority, created_at, started_at, completed_at, "
-                          "current_run_id FROM tasks WHERE status != 'archived' AND (status != 'done' OR completed_at > ?)",
+        rows = db.execute(f"SELECT {COLUMNS} FROM tasks WHERE status != 'archived' AND (status != 'done' OR completed_at > ?)",
                           (now - DONE_SECONDS,)).fetchall()
         for row in rows:
             statuses[row["status"]] = statuses.get(row["status"], 0) + 1
-            card_id, run = f"{board.slug}/{row['id']}", None
-            if row["status"] == "running":
-                run = self._run(db, row, card_id)
+            run = self._run(db, row, f"{board.slug}/{row['id']}") if row["status"] == "running" else None
+            if run:
                 runs.append(run)
-            stage = self._stage(row["status"], run)
-            who = run["profile"] if run else row["assignee"] or ""
-            cards.append({"id": card_id, "board": board.slug, "title": clean(row["title"], LONG),
-                          "ticket": self.ticket_of(row["title"]), "stage": stage, "blocked": row["status"] == "blocked",
-                          "profile": who, "who": self.name(who), "order": self._order(row)})
+            cards.append({**self._card(board, row, run), "order": self._order(row)})
         cursor = db.execute("SELECT coalesce(max(id), 0) FROM task_events").fetchone()[0]
-        return {"cards": cards, "runs": runs, "statuses": statuses, "cursor": cursor,
-                "handoffs": self._handoffs(db, board, cursor, now),
-                "questions": self._questions(db, board, [r for r in rows if r["status"] in ("triage", "blocked")])}
+        questions = self._questions(db, board, [r for r in rows if r["status"] in STUCK])
+        return {"cards": cards, "runs": runs, "statuses": statuses, "cursor": cursor, "questions": questions,
+                "handoffs": self._handoffs(db, board, cursor, now), "lines": self._lines(db, board, cards, questions, now)}
+
+    def _card(self, board, row, run=None):
+        who = run["profile"] if run else row["assignee"] or ""
+        return {"id": f"{board.slug}/{row['id']}", "board": board.slug, "title": clean(row["title"], LONG),
+                "ticket": self.ticket_of(row["title"]), "stage": self._stage(row["status"], run),
+                "blocked": row["status"] == "blocked", "profile": who, "who": self.name(who)}
+
+    # -- runs as railway lines ----------------------------------------------------------------------------------
+
+    def _lines(self, db, board, cards, questions, now):
+        """The runs on this board. A database that has no tenants or links yet has no runs either."""
+        try:
+            found = self.runs.of_board(db, board.slug, now - DONE_SECONDS)
+        except sqlite3.OperationalError as error:
+            if "locked" in str(error):
+                raise
+            return []
+        known, asked = {card["id"]: card for card in cards}, {question["card"] for question in questions}
+        return [{**run, "id": f"{board.slug}/{run['name']}", "board": board.slug, "title": clean(run["title"], 60),
+                 "final": f"{board.slug}/{run['final']}" if run["final"] else "",
+                 "riders": [f"{board.slug}/{card}" for card in run["riders"]],
+                 "stations": [self._station(board, place, known, asked) for place in run["stations"]]} for run in found]
+
+    def _station(self, board, place, known, asked):
+        row = place["row"]
+        card = known.get(f"{board.slug}/{row['id']}") or self._card(board, row)
+        state, train = self._stop(row["status"], place["begun"], card["stage"], card["id"] in asked)
+        return {**{key: value for key, value in card.items() if key != "order"}, "state": state, "train": train,
+                "depth": place["depth"], "after": [f"{board.slug}/{parent}" for parent in place["after"]],
+                "returned": place["returned"]}
+
+    @staticmethod
+    def _stop(status, begun, stage, asked):
+        """(what the station shows, whether a train is there). A train is a card that a bot has begun and not finished."""
+        if status == "blocked" or asked or (status == "triage" and begun):          # a new idea in triage only waits
+            return "question" if asked else "blocked", begun
+        if stage == "waiting" and begun:
+            return "development", True          # returned, unblocked or parked, and a bot goes on with it later
+        return stage, stage in ("development", "review")
+
+    @staticmethod
+    def _line_order(line):
+        """Running and stalled runs first, then those somebody stopped, then finished ones. Old before new, so that a
+        new run does not move the others."""
+        rank = {"stopped": 1, "finished": 2}.get(line["status"], 0)
+        return (rank, -line["finished"], line["started"], line["id"])
 
     @staticmethod
     def _stage(status, run):
@@ -392,7 +437,7 @@ class Records:
             events = db.execute(f"SELECT e.kind, e.payload, e.created_at, r.profile FROM task_events e LEFT JOIN "
                                 f"task_runs r ON r.id = e.run_id WHERE e.task_id=? AND e.kind IN "
                                 f"({','.join('?' * len(TIMELINE))}) ORDER BY e.id", (task_id, *TIMELINE)).fetchall()
-            stuck = task["status"] in ("blocked", "triage")
+            stuck = task["status"] in STUCK
             comments = self._comments(db, task_id) if stuck else []
             question = self._open_question(db, task_id, comments)
         reason, gave_up = self._reason(comments, events, question) if stuck else ("", False)

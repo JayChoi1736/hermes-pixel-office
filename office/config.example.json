@@ -22,6 +22,11 @@
     "reason": "[BLOCKED]",
     "decision": ["[DECIDED]"]
   },
+  "runs": {
+    "prefix": "run-",
+    "folder": "demo-data/runs",
+    "names": {"night-market": "Night market", "window-show": "Moon window"}
+  },
   "lan": {
     "enabled": false,
     "port": 8114,
