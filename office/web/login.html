@@ -17,7 +17,8 @@
 </style>
 </head>
 <body>
-<form method="post" action="/login">
+<!-- Without an action the browser keeps the part of the address after "#", so the page behind the login can open its map. -->
+<form method="post">
   <h1>{{title}}</h1>
   <label for="password">{{password}}</label>
   <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>

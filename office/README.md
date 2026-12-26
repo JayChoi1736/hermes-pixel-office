@@ -25,7 +25,8 @@ The Python that Apple ships has no scrypt. The one from python.org has it.
    python3 -m office --config office/config.example.json
    ```
 
-3. Open http://127.0.0.1:8113. A card goes to review, comes back once, goes to review again, and is done.
+3. Open http://127.0.0.1:8113. A card goes to review, comes back once, goes to review again, and is done. The strip below
+   the wall shows three runs: one with parallel cards, a blocked one, and a finished one.
 
 Press Ctrl-C in both terminals to stop. `python3 -m office.demo --crowd` shows about 20 characters and 60 cards.
 
@@ -64,6 +65,74 @@ Select a worker or a paper to open its card. The card shows its full title, an o
 reason if there is one, and the last five tool uses of its worker. Select a name to list all jobs of that bot. Select
 the lead at the door to read the questions. Tab, Enter, and Esc work too. If your system asks for reduced motion, nobody
 walks, no paper flies, and the cat sleeps.
+
+## Follow a run of cards
+
+A run is a group of cards that share a tenant, usually a chain in which cards wait for each other. The office shows each
+run as a railway line, with one station per card and one train per card in progress.
+
+![A finished card sends its train on to the next station](runs.gif)
+
+1. Choose how the tenant of a run starts, for example `run-`. Set it as `runs.prefix` in `office/config.json`.
+2. Create the cards with that tenant, and name the cards that they wait for:
+
+   ```bash
+   hermes kanban create "Sew the kite" --assignee maker --tenant run-night-market
+   hermes kanban create "Fly the kite" --assignee maker --tenant run-night-market --parent <id of the first card>
+   ```
+
+The strip below the wall shows three runs, the oldest open ones first. "+N" opens the list of the others. A finished run
+stays for 24 hours. Without a run there is no strip.
+
+- A train has the colour of its board, and the bot that has the card drives it. When the card is done, the train goes on
+  to the next card that starts. A card that is open again after it was done has a train from the moment a bot starts it.
+- When review returns a card, its train rolls back a little and the number after "↩" goes up.
+- A red signal stands at a card that is blocked or has an open question, and its train stands at the station. Select the
+  signal to read the reason.
+- On its way a train passes behind the stations, so their marks and texts stay visible.
+- When the final check is done, its train rides to the flag, also while other cards are open. After the run has ended, a train
+  stays at the flag. If another card was done last, the train appears there without a ride. On a line without a final check,
+  the last card that is done sends its train to the flag.
+
+Select a line to open its map. Cards that can run in parallel have tracks beside each other, and the tracks join where a
+card waits for several. The map leaves out a link that a longer path already implies. Select a station to open its card.
+The address of an open map, such as `http://127.0.0.1:8113/#run=kite-shop/night-market`, opens the same map again.
+
+Trains share the limit of three animations with the papers. If more happens at once, a ride to the flag is chosen first.
+With reduced motion, trains stand at their stations.
+
+### Add what the board does not know
+
+`runs.folder` is optional. The office reads `<folder>/<name>/state.json`, where `<name>` is the tenant without its prefix.
+Every field is optional:
+
+| Field | Meaning |
+|---|---|
+| `board` | Board of the run. The office ignores the file for a run on another board. |
+| `tenant` | Tenant of the run. The office needs it only if all cards of the tenant are deleted. |
+| `status` | `stalled` and `stopped` appear on the line. `completed` matters only if the final check is not there. |
+| `title` | Name of the run, if `runs.names` has none |
+| `adopted` | List of card ids with another tenant that belong to the run |
+| `verify_id` | Id of the final check, a card of the tenant or an adopted one. Cards that wait for it are not part of the line. |
+| `gate_id` | Id of a card that only holds the run back. It gets no station. |
+
+The cards decide when a run ends, and not the file:
+
+- A run is open while one of its cards is open. It ended when the last of them was done. That is usually the final check.
+- A card that was done and is open again opens the run again, also if the final check is still done. A card that is created
+  after the final check does the same, unless it waits for the final check. Several such cards that lead to one last card are
+  another try, and that last card is its final check.
+- If the final check is not a card of the run, or was archived while it was open, the line says that it is not there as
+  soon as all other cards are done. This run ends only if `status` is `completed`.
+
+A line disappears 24 hours after its run ended. It also disappears 24 hours after its last card was done if neither a card
+nor the final check is open. A card that nobody is going to do keeps the line there until you archive the card.
+
+Archiving a card that is done takes its station off the line, and nothing else. The line stays while it has another card,
+adopted cards included. To hide a run that you gave up, archive its cards and empty `adopted`. If you delete all cards of
+the tenant, the line stays only if the file names both `board` and `tenant`.
+
+While a file is half written, the office uses its last complete version.
 
 ## Open it on a phone
 
@@ -111,6 +180,7 @@ Every setting is optional. `--config FILE` selects another file, and relative fo
 | `jira_base_url` | none | Makes the ticket key of a card a link to `<url>/browse/<key>` |
 | `ticket_pattern` | `\[([A-Z][A-Z0-9]*-\d+)\]` | Finds the ticket key in a title. It needs one group. |
 | `marks` | see `config.example.json` | How a comment starts when it is a question, a decision, a hold, or a reason |
+| `runs` | off | `prefix`, `folder`, and `names` (run to display name) of [runs](#follow-a-run-of-cards) |
 | `lan` | off | `enabled`, `port` (`8114`), and `hosts` of the phone page |
 
 A question is open while its card is in triage or blocked and no later comment starts with a decision mark. A hold hides
@@ -119,7 +189,8 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 
 ## What it reads and what it hides
 
-- The office opens every database read-only. No page can change a card, message a bot, or run a command.
+- The office opens every database read-only, and it only reads the state files of runs. No page can change a card, message
+  a bot, or run a command.
 - From a session it uses only the names of the tools, and turns them into words such as "Reading code". Commands, file
   contents, tool arguments, and tool output stay in the database.
 - Card text that looks like a key, a token, or a password is masked. The rules know common formats only, so do not put
@@ -132,5 +203,9 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 ```bash
 python3 -m unittest discover -s office/tests -t .
 ```
+
+Two groups of tests need Node and are skipped without it. One checks on the lines and maps of many invented runs that no
+station, train, or text overlaps another and that no track suggests a link that is not there. The other plays hand-offs to
+the lines and checks how the trains move.
 
 To see the same idle life twice, add a seed to the address, for example http://127.0.0.1:8113/?seed=7.
