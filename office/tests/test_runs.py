@@ -742,6 +742,15 @@ class Trains(RunCase):
     def test_trains_pass_behind_the_stations(self):
         self.assertEqual(self.page(self.looks)[0]["shop/kite"]["layers"], ["rails", "trains", "stops"])
 
+    def test_a_halted_run_says_so_in_a_place_of_its_own(self):
+        """At the end of the count it would be the first thing that a small window cuts off."""
+        for status, halted in (("stalled", ["Stalled"]), ("stopped", ["Stopped"]), ("running", [])):
+            self.demo.run_file("kite", status=status)
+            self.look()
+            line = self.page(self.looks)[-1]["shop/kite"]
+            self.assertEqual(line["texts"], ["kite", "0/5 done", *halted, "Sew", "In development · Pip"])
+            self.assertIn(f"kite. {' · '.join(['0/5 done', *halted])}. Sew.", line["says"])
+
     def test_a_card_that_is_created_and_started_between_two_looks_gets_the_train(self):
         self.demo.complete(self.cards["sew"])
         patch = self.demo.card("shop", "Patch", "maker", tenant="run-kite")
