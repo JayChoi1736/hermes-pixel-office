@@ -160,7 +160,7 @@ class Replay(OfficeCase):
                           ("shop", "review_requested", "maker", "checker", 3600, 0), ("shop", "changes_requested", "checker", "maker", 3660, 1),
                           ("shop", "review_requested", "maker", "checker", 3660, 1), ("shop", "changes_requested", "checker", "maker", 3720, 2)])
         self.assertEqual(len(state["handoffs"]), 4)
-        self.assertNotIn("returned", state["handoffs"][0])
+        self.assertEqual([h["returned"] for h in state["handoffs"]], [0, 1, 1, 2])
         self.clock.sleep(24 * 3600 - 3700)
         self.assertEqual(len(self.state()["replay"]), 4)
 

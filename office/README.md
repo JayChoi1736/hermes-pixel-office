@@ -4,7 +4,7 @@ This folder is a second office page. It shows the cards of your Hermes Kanban bo
 each other. It reads the databases that Hermes already writes, so it needs neither the plugin in the root of this
 repository nor a change to your bots.
 
-![Pip carries a finished card to Moss for review](handoff.gif)
+![Pip hands a file to Moss for review, and gets it back with a red mark](handoff.gif)
 
 You need Python 3.9 or newer and no packages. The phone page also needs the `openssl` command and a Python with scrypt.
 The Python that Apple ships has no scrypt. The one from python.org has it.
@@ -52,8 +52,12 @@ The plugin in the root of this repository also uses port 8113. Set another `port
   speech bubble. All chats of a bot share one seat. A bot without work has one resting character.
 - A bot in a [workshop](#settings) chat wears a helmet and an orange vest, and swings a hammer while it changes something.
 - Subagents stand beside the seat of the job that started them.
-- A card that goes to review, comes back, or is finished is carried there once. At most three papers are on their way
-  at the same time. The other changes appear at once. Loading the page replays nothing.
+- When a card goes to review, its worker brings the file to the reviewer. Both stand face to face under a short caption, and
+  the reviewer sits down with the file. A returned file has a red mark, and the caption says how often the card came back.
+  A finished card is carried to the wall. If the worker was not in the room, somebody else of that bot brings the file.
+- Each hand-off is played once, and at most three at the same time, or two on a phone. Hand-offs of the same bot follow each
+  other. The other changes appear at once.
+- Hand-offs that happened while the page was closed or hidden wait behind a button, if you set [`replay`](#past-hand-offs).
 - When a card has an open question for you, the lead bot stands by the door with the number of questions.
 - With [alerts and quota](#alerts-and-quota) set, a button with "!" in the header counts the open problems, and gauges above
   the door show how much AI quota is left. On a narrow page the gauges are a row below the header.
@@ -67,7 +71,7 @@ None of the idle life comes from a record. The "Idle life" switch at the top tur
 Select a worker or a paper to open its card. The card shows its full title, an open question, the first line of a newer
 reason if there is one, and the last five tool uses of its worker. Select a name to list all jobs of that bot. Select
 the lead at the door to read the questions. Tab, Enter, and Esc work too. If your system asks for reduced motion, nobody
-walks, no paper flies, and the cat sleeps.
+walks, no paper flies, and the cat sleeps. A hand-off then shows its caption and the new owner of the file for a moment.
 
 ## Follow a run of cards
 
@@ -140,7 +144,7 @@ While a file is half written, the office uses its last complete version.
 ## Read meetings, alerts, and past hand-offs
 
 The server can read three more things. Each is off until you set it, and `/state` then has one more entry. The page draws
-only the alerts and the quota so far.
+the past hand-offs, the alerts, and the quota so far.
 
 ### Meetings
 
@@ -203,7 +207,12 @@ Select the button or a gauge to read the details.
 ### Past hand-offs
 
 Set `replay` to `true`. `replay` in `/state` then has the hand-offs of the last 24 hours, at most the newest 50. Each has
-its time and how often its card had been returned by then. Loading the page still replays nothing.
+its time and how often its card had been returned by then.
+
+The button "Missed hand-offs" at the top counts those that happened while the page was closed or hidden. Select it to see
+the newest five again, one after the other. A blue caption marks each as a replay and shows its real time. Select the button
+again to stop. Bots that work stay at their desks, and a new hand-off goes first. Your browser remembers what you have seen.
+Its first visit has nothing to replay, and loading the page never starts a replay.
 
 ## Open it on a phone
 
@@ -291,8 +300,8 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 python3 -m unittest discover -s office/tests -t .
 ```
 
-Two groups of tests need Node and are skipped without it. One checks on the lines and maps of many invented runs that no
-station, train, or text overlaps another and that no track suggests a link that is not there. The other plays hand-offs to
-the lines and checks how the trains move.
+Three groups of tests need Node and are skipped without it. One checks on the lines and maps of many invented runs that no
+station, train, or text overlaps another and that no track suggests a link that is not there. Another plays hand-offs to
+the lines and checks how the trains move. The third plays them to the whole office page.
 
 To see the same idle life twice, add a seed to the address, for example http://127.0.0.1:8113/?seed=7.
