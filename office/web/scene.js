@@ -10,6 +10,7 @@ export const WALKWAY = BREAK + 15;      // the same and the free floor before th
 export const PERSON_H = 13;
 export const CAT = { w: 10, h: 6 };
 export const PAPER = { w: 24, h: 10 };
+export const FILE = { w: 10, h: 8 };     // in somebody's hands, one pixel wider than the body on each side
 // Inside a seat: where the character's head, the desk top and the desk front begin.
 export const HEAD = 9, DESK_TOP = 19, DESK_FRONT = 29;
 
@@ -114,7 +115,7 @@ export function drawDesk(ctx, x, y, activity, tick) {
   if (activity) rect(ctx, x + 22, y + 12, 6, 5, (SCREENS[activity] ?? (() => "#2f6b4a"))(tick));
 }
 
-/** pose: {step} while walking, {hands} while typing, {sad} for a slow walk back, {nap} with closed eyes. */
+/** pose: {step} while walking, {hands} while typing, {sad} for a slow walk back, {nap} with closed eyes, {face} -1 or 1 to one side. */
 export function drawPerson(ctx, look, x, y, pose = {}) {
   const walking = pose.step !== undefined;
   const top = y + (walking && pose.step % 2 ? 1 : 0) + (pose.sad || pose.nap ? 1 : 0);
@@ -125,13 +126,15 @@ export function drawPerson(ctx, look, x, y, pose = {}) {
   const eyes = top + (pose.sad ? 4 : 3);
   if (look.glasses) rect(ctx, x + 2, eyes, 4, 1, "#222a44");
   else if (pose.nap) rect(ctx, x + 2, eyes, 4, 1, "#00000055");
-  else for (const eye of [3, 5]) rect(ctx, x + eye, eyes, 1, 1, "#111");
+  else for (const eye of pose.face ? [pose.face > 0 ? 5 : 2] : [3, 5]) rect(ctx, x + eye, eyes, 1, 1, "#111");
+  if (pose.face) rect(ctx, pose.face > 0 ? x + 2 : x + 5, top + 2, 1, 2, look.hair);
   const body = y + 5 + (walking && pose.step % 2 ? 1 : 0);
   rect(ctx, x + 1, body, 6, 5, look.shirt);
   rect(ctx, x, body + 1, 1, 3, look.skin);
   rect(ctx, x + 7, body + 1, 1, 3, look.skin);
   if (look.workshop) drawWorkClothes(ctx, x, top, body, look.shirt);
   if (pose.hands) rect(ctx, x + 7, body + 3, 2, 1, look.skin);
+  if (pose.face) rect(ctx, pose.face > 0 ? x + 7 : x - 2, body + 1, 3, 2, look.skin);
   const long = walking ? pose.step % 2 : -1;
   rect(ctx, x + 2, y + 10, 1, long === 1 ? 2 : 3, "#15131f");
   rect(ctx, x + 5, y + 10, 1, long === 0 ? 2 : 3, "#15131f");
@@ -262,11 +265,14 @@ export function drawNumber(ctx, text, x, y, color) {
   for (const [index, letter] of [...text].entries()) drawBits(ctx, DIGITS[letter], 3, x + index * 4, y, color);
 }
 
-export function drawPaper(ctx, x, y, color) {
-  rect(ctx, x, y, 7, 5, "#15131f");
-  rect(ctx, x + 1, y, 5, 5, color);
-  rect(ctx, x + 2, y + 1, 3, 1, "#00000055");
-  rect(ctx, x + 2, y + 3, 2, 1, "#00000055");
+/** A card on its way, in the colour of its board. A returned one has a red mark. */
+export function drawFile(ctx, x, y, { color, returned = false }) {
+  rect(ctx, x, y, FILE.w, FILE.h, "#15131f");
+  rect(ctx, x + 1, y + 1, FILE.w - 2, FILE.h - 2, "#fffaf0");
+  rect(ctx, x + 1, y + 1, FILE.w - 2, 2, color);
+  rect(ctx, x + 2, y + 4, 5, 1, "#6b6478");
+  rect(ctx, x + 2, y + 6, 3, 1, "#6b6478");
+  if (returned) rect(ctx, x + 6, y + 4, 3, 3, "#e0241b");
 }
 
 export class Confetti {

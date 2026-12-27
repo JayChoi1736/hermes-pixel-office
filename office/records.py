@@ -325,14 +325,11 @@ class Records:
         return found
 
     def _replay(self, db, board, now):
-        """The last hand-offs of the day, each with the number of times that its card had been returned by then."""
-        found = self._handoffs(db, board, 0, now - REPLAY_SECONDS, REPLAYS)
-        for item in found:
-            item["returned"] = db.execute("SELECT count(*) FROM task_events WHERE task_id=? AND id <= ? AND kind='changes_requested'",
-                                          (item["card"].partition("/")[2], item["event"])).fetchone()[0]
-        return found
+        """The last hand-offs of the day."""
+        return self._handoffs(db, board, 0, now - REPLAY_SECONDS, REPLAYS)
 
     def _handoffs(self, db, board, after, since, limit=-1):
+        """Each with the number of times that its card had been returned by then."""
         rows = db.execute(f"SELECT e.id, e.task_id, e.kind, e.payload, e.created_at, r.profile, t.title FROM task_events e "
                           f"LEFT JOIN task_runs r ON r.id = e.run_id LEFT JOIN tasks t ON t.id = e.task_id "
                           f"WHERE e.id > ? AND e.created_at > ? "
@@ -345,7 +342,9 @@ class Records:
                 giver, taker = data.get("implementer") or giver, data.get("reviewer") or ""
             elif row["kind"] == "changes_requested":
                 giver, taker = data.get("reviewer") or giver, data.get("implementer") or ""
-            found.append({"board": board.slug, "event": row["id"], "kind": row["kind"], "at": row["created_at"],
+            returned = db.execute("SELECT count(*) FROM task_events WHERE task_id=? AND id <= ? AND kind='changes_requested'",
+                                  (row["task_id"], row["id"])).fetchone()[0]
+            found.append({"board": board.slug, "event": row["id"], "kind": row["kind"], "at": row["created_at"], "returned": returned,
                           "card": f"{board.slug}/{row['task_id']}", "title": clean(row["title"], LONG),
                           "from": str(giver), "to": str(taker)})
         return found

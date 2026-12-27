@@ -22,7 +22,7 @@ from .records import Records
 
 WEB = HERE / "web"
 FILES = {"/": ("index.html", "text/html"), "/office.css": ("office.css", "text/css"),
-         **{f"/{name}.js": (f"{name}.js", "text/javascript") for name in ("office", "page", "scene", "lines", "route", "rail")}}
+         **{f"/{name}.js": (f"{name}.js", "text/javascript") for name in ("office", "page", "scene", "handoffs", "lines", "route", "rail")}}
 COOKIE = "__Host-pixel-office"      # browsers accept a __Host- cookie only over HTTPS and only for this exact host
 FORM_BYTES = 4096
 PAGE_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
