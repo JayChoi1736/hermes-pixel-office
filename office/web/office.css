@@ -230,6 +230,80 @@ i.blocked,.blocked>i,i.question,.question>i{background:#e0241b!important}
 .caption.single span{display:inline}
 .caption.single .note:not(:empty){margin-right:calc(2*var(--u))}
 
+/* The sign beside the door while a meeting goes on. The button holds the door too. */
+#meet{position:absolute;z-index:1;padding:0;border:0;background:none}
+#meet>span{position:absolute;inset:0 0 0 calc(14*var(--u));display:flex;flex-direction:column;align-items:center;justify-content:center;background:#ffe9a8;
+  border:max(1px,calc(.5*var(--u))) solid #c7371f;box-shadow:0 0 calc(3*var(--u)) #ffcf5a;color:#8f1d0c;font-size:max(11px,calc(3.3*var(--u)));font-weight:bold;
+  line-height:1.05;letter-spacing:-.4px;white-space:nowrap}
+#meet b:empty{display:none}
+#meet:hover>span{background:#fff6d6}
+
+/* The meeting room lies to the left of the office: both slide to the right, and back. */
+html{overflow-x:hidden}
+body{overflow-x:clip}               /* or a phone makes its window as wide as the office beside the room */
+#meeting{--p:5px;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#241c33;color:var(--ink);transform:translateX(-100%)}
+#meeting[open]{display:flex;flex-direction:column;transform:none}
+@starting-style{#meeting[open]{transform:translateX(-100%)}}
+#meeting::backdrop{background:none}
+body:has(#meeting[open])>:is(header,#gauges,#scene){transform:translateX(100vw)}
+@media (prefers-reduced-motion:no-preference){
+  #meeting{transition:transform .6s,display .6s allow-discrete,overlay .6s allow-discrete}
+  body>:is(header,#gauges,#scene){transition:transform .6s}
+  .thinks .gist{animation:thinks 1.6s steps(3) infinite}
+}
+@keyframes thinks{from{clip-path:inset(0 75% 0 0)}to{clip-path:inset(0)}}
+#meeting-title{margin:0;font-size:15px;color:var(--gold)}
+#leave{margin-left:auto;padding:3px 10px;border:2px solid #6b5c86;background:none}
+#tabs{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.tab{max-width:min(260px,80vw);overflow:hidden;padding:3px 10px;border:2px solid #6b5c86;background:none;white-space:nowrap;text-overflow:ellipsis}
+.tab[aria-pressed=true]{border-color:var(--gold);background:var(--gold);color:#1a1423;font-weight:bold}
+#inside{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden auto;font-size:14px;
+  background:conic-gradient(#2a2138 25%,#251d31 0 50%,#2a2138 0 75%,#251d31 0) 0 0/calc(16*var(--p)) calc(16*var(--p))}
+#front{display:flex;justify-content:center;align-items:flex-end;gap:calc(4*var(--p));padding:calc(5*var(--p)) 14px calc(3*var(--p));
+  background:#3a2f4b;border-bottom:var(--p) solid #1c1526}
+#host .guest{flex-direction:column-reverse;align-items:center}
+#board{flex:0 1 620px;min-width:0;padding:14px 18px;background:#f4f1ea;border:var(--p) solid #8b8598;color:#1a1423}
+#board p{margin:6px 0 0}
+#topic{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;width:100%;padding:0;border:0;background:none;color:inherit;
+  font-size:18px;font-weight:bold;text-align:left;overflow-wrap:anywhere;word-break:keep-all}
+#topic:disabled{cursor:default}
+#topic:enabled:hover{text-decoration:underline}
+#board #topic:focus-visible{outline-color:#1a1423}
+#project{margin-right:.8em;font-weight:bold}
+#project::before{content:"";display:inline-block;width:.75em;height:.75em;margin-right:.5em;background:var(--paper);box-shadow:0 0 0 1px #1a1423}
+#board #result{padding:6px 10px;background:#ffe9a8;font-weight:bold;overflow-wrap:anywhere}
+
+/* Two columns of seats with the table between them. A bubble has its own room beside or above its speaker, so it covers nobody. */
+#guests{--table:calc(26*var(--p));position:relative;display:grid;grid-template-columns:1fr 1fr;gap:28px var(--table);width:min(1080px,100%);margin:auto;padding:28px 14px}
+#guests::before{content:"";position:absolute;left:50%;top:20px;bottom:20px;width:calc(var(--table) - 2*var(--p));transform:translateX(-50%);background:#8a6342;
+  border:var(--p) solid #54381f;box-shadow:inset 0 var(--p) #a07c52,0 var(--p) #15101f}
+.guest{position:relative;display:flex;align-items:center;gap:14px;min-width:0;padding:4px 0;border:0;background:none;text-align:left}
+.guest.left{justify-content:flex-end;grid-column:1}
+.guest.right{flex-direction:row-reverse;justify-content:flex-end;grid-column:2}
+.figure{flex:none;display:flex;flex-direction:column;align-items:center}
+.figure canvas{position:static;width:calc(14*var(--p));height:calc(17*var(--p))}
+.figure .name{max-width:110px;padding:0 5px;overflow:hidden;background:#1a1423;white-space:nowrap;text-overflow:ellipsis}
+.speech{--say:#efe9fb;position:relative;min-width:0;max-width:340px;padding:8px 12px;background:var(--say);color:#1a1423;overflow-wrap:anywhere;word-break:keep-all}
+.speech span,.speech strong{display:block}
+.speech strong{margin-top:4px}
+.speech strong:empty{display:none}
+.speech::after{content:"";position:absolute;top:calc(50% - 6px);left:100%;border:6px solid transparent;border-left-color:var(--say)}
+.right .speech::after{left:auto;right:100%;border-color:transparent var(--say) transparent transparent}
+.speech.yes{--say:#a8e6a1}
+.speech.no{--say:#ffb3b0}
+.speech.owner{--say:#ffd87a}
+.speech.other{--say:#a9d8fb}
+.speech.thinks{--say:#5b4d78;color:#fff}
+.speech.silent{--say:#3a3049;color:var(--dim)}
+#host .speech{max-width:200px}
+#host .speech::after{display:none}
+.guest:hover .speech{outline:2px solid #fff}
+#panel .verdict{margin:0 0 6px;font-weight:bold}
+.verdict.yes{color:#8fe08a}
+.verdict.no{color:#ff9a96}
+.verdict.owner{color:#ffd87a}
+.verdict.other{color:#a9d8fb}
+
 .hot.paper,.paper:hover{outline:2px solid #fff;z-index:2}
 .hot .worker,.worker:hover,.seat:has(.helper:hover,.helper:focus-visible) .worker{box-shadow:0 0 0 2px var(--gold);background:#e8c17022}
 .hot .says,.worker:hover~.helpers .says,.worker:focus-visible~.helpers .says{outline:2px solid var(--gold);outline-offset:-2px}
@@ -257,8 +331,28 @@ i.blocked,.blocked>i,i.question,.question>i{background:#e0241b!important}
 #panel .link{padding:0;border:0;background:none;text-align:left}
 #close{position:fixed;right:12px;top:12px;width:40px;height:40px;border:2px solid #6b5c86;background:#1a1423;font-size:20px;line-height:1}
 
+@media (min-width:1000px) and (min-height:800px){
+  #meeting{--p:7px}
+  #inside{font-size:16px}
+  #topic{font-size:21px}
+  .speech{max-width:380px}
+  .figure .name{max-width:150px}
+}
 @media (max-width:640px){
   #projects{margin-left:0}
+  #meeting{--p:4px}
+  #front{flex-direction:column;align-items:stretch;padding:12px}
+  #board{order:-1;flex:none;padding:10px 12px}
+  #topic{font-size:16px}
+  #host .guest{flex-direction:row-reverse;justify-content:flex-end}
+  #guests{--table:calc(10*var(--p));gap:22px var(--table);padding:22px 8px}
+  #guests .guest{flex-direction:column;justify-content:flex-end;gap:10px}
+  #guests .left{align-items:flex-end}
+  #guests .right{align-items:flex-start}
+  #guests .speech:not(.thinks){width:100%}
+  #guests .speech{padding:7px 9px;font-size:13px}
+  #guests .speech::after{top:100%;left:auto;right:18px;border-color:var(--say) transparent transparent}
+  #guests .right .speech::after{right:auto;left:18px}
   #panel{inset:auto 0 0;width:100vw;height:auto;max-height:82dvh;border-left:0;border-top:3px solid var(--gold);overflow:auto}
   #panel article{min-height:0;padding-bottom:calc(18px + env(safe-area-inset-bottom))}
   #close{position:sticky;float:right;top:12px;right:0}

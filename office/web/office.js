@@ -3,6 +3,7 @@
 import * as handoffs from "./handoffs.js";
 import * as helpers from "./helpers.js";
 import * as lines from "./lines.js";
+import * as meetings from "./meetings.js";
 import { $, button, clock, facts, language, make, say, setText, shortTitle, speak, sync } from "./page.js";
 import * as art from "./scene.js";
 import * as signals from "./signals.js";
@@ -22,6 +23,8 @@ const BREAKS = {
 const CAT_SECONDS = 15;             // how long the cat stays in one place
 const STEP = 12;                    // between two people who walk the same way, in art pixels
 const APART = 13;                   // from the middle of a hand-off to each of the two who stand there
+const GATHER = { most: 4, space: 9 };      // who leaves for a meeting together, side by side left of the coffee machine
+const RESULT_SECONDS = 10;          // how long the result of a meeting is on the board before everybody comes back
 const DOOR_SECONDS = 0.4;           // between two people who come in through the door
 const ROOMY = 208;                  // a floor with room for captions between the furniture, in art pixels
 const NEAR = 250;                   // from the wall to a desk, in art pixels; on a phone the others are too far away
@@ -36,7 +39,8 @@ const teams = new Map();            // profile -> {profile, name, look, seats}, 
 // {profile, look, job, seat, sits, place, x, y, errand, helpers, leaving}, returnsTo = the seat they carry a file to,
 // and for a break: rest = what it is, stand = where, until = when it ends, away = "break" from leaving the desk until the
 // return, or "called" when work waits there. For a walk: end = where it ends, a function like the steps of a way. For a
-// hand-off: file = {color, returned} in their hands, face = the side they turn to, visits = they came out of the area only for it
+// hand-off: file = {color, returned} in their hands, face = the side they turn to, visits = they came out of the area only for it.
+// meeting = the id of the meeting that they are in or on their way to
 const people = [];
 const colors = new Map();           // board -> colour of its papers
 const seen = new Map();             // board -> newest event this page has dealt with
@@ -57,8 +61,8 @@ async function get(path) {
 
 const unit = (value, name) => new Intl.NumberFormat(language, { style: "unit", unit: name, unitDisplay: "short" }).format(value);
 
-function duration(since) {
-  const seconds = Math.max(0, Math.floor(office.now - since)), minutes = Math.floor(seconds / 60);
+function duration(since, until = office.now) {
+  const seconds = Math.max(0, Math.floor(until - since)), minutes = Math.floor(seconds / 60);
   if (minutes < 1) return unit(seconds, "second");
   return minutes < 60 ? unit(minutes, "minute") : `${unit(Math.floor(minutes / 60), "hour")} ${unit(minutes % 60, "minute")}`;
 }
@@ -115,7 +119,7 @@ function join(profile, seat, { atDesk = false, errand = "", visits = false } = {
   const person = {
     key: String(nextKey++), profile, look: teams.get(profile).look, job: null, seat, sits: seat,
     place: atDesk ? "desk" : visits ? "area" : "gate", x: 0, y: 0, errand, helpers: new Map(), leaving: false,
-    rest: "", stand: "", until: 0, away: "", end: null, file: null, face: 0, visits, fromSpareSeat: seat === SPARE_SEAT,
+    rest: "", stand: "", until: 0, away: "", end: null, file: null, face: 0, visits, meeting: "", fromSpareSeat: seat === SPARE_SEAT,
   };
   people.push(person);
   return person;
@@ -139,6 +143,7 @@ function seatPeople(first) {
   const jobs = new Map(office.jobs.map((job) => [job.id, job]));
   for (const person of people) {
     person.job = jobs.get(person.job?.id) ?? null;
+    if (person.meeting && person.job && !isOnlyMeeting(person.job)) person.job = null;      // the chats besides need somebody at the desk
     if (person.seat === SPARE_SEAT && !person.job?.workshop && !person.leaving && (person.job || !person.helpers.size)) {
       const seat = freeSeat(person.profile, person);
       if (seat === undefined) Object.assign(person, { job: null, leaving: true });
@@ -149,9 +154,15 @@ function seatPeople(first) {
   for (const { profile, name } of [...office.residents, ...visitors])
     if (!teams.has(profile)) teams.set(profile, { profile, name, look: art.looksOf(profile, teams.size), seats: 1 });
 
+  sendToMeetings(first);
   const given = new Set(people.map((person) => person.job?.id));
   for (const job of office.jobs) {
     if (given.has(job.id)) continue;
+    const guest = isOnlyMeeting(job) && people.find((person) => person.profile === job.profile && person.meeting === job.meeting);
+    if (guest) {
+      guest.job = job;
+      continue;
+    }
     const carrier = job.card && present(job.profile).find((person) => person.errand === job.card);
     const free = carrier || restingOf(job.profile);
     const seat = free?.seat ?? freeSeat(job.profile, undefined, Boolean(job.workshop));
@@ -160,9 +171,10 @@ function seatPeople(first) {
   }
 
   for (const team of teams.values()) {
-    const mine = present(team.profile), working = mine.some((person) => person.job);
+    const mine = present(team.profile), working = mine.some((person) => person.job && !person.meeting);
+    const isOut = mine.some((person) => person.meeting && person.seat !== undefined);
     const idle = mine.filter((person) => !person.job && !person.errand);
-    if (!working) {
+    if (!working && !isOut) {
       const rests = idle.shift() ?? join(team.profile, freeSeat(team.profile), { atDesk: first });
       if (!rests.helpers.size) rests.seat = freeSeat(team.profile, rests);       // they come back to this desk
     }
@@ -170,7 +182,65 @@ function seatPeople(first) {
     team.seats = Math.max(team.seats, ...present(team.profile).map((person) => (person.seat ?? 0) + 1));
   }
 
-  for (const person of people) helpers.follow(person, first);
+  for (const person of people) if (!person.meeting) helpers.follow(person, first);
+}
+
+/** The seat of these chats would be empty: all of them are in a meeting that goes on. */
+const isOnlyMeeting = (job) => Boolean(job.meeting) && job.chats.every((chat) => meetings.isRunning(chat.meeting));
+
+/** One person of each bot goes to a meeting that has begun. When the page opens they are there already. */
+function sendToMeetings(first) {
+  for (const meeting of meetings.running()) {
+    const isMissing = (profile) => teams.has(profile) && !people.some((person) => person.profile === profile && person.meeting === meeting.id);
+    const group = meetings.membersOf(meeting).filter(isMissing).map((profile) => guestFrom(profile, first));
+    for (const person of group) Object.assign(person, { meeting: meeting.id, errand: "meeting" });
+    if (first) for (const person of group) person.place = "gate";
+    else for (let at = 0; at < group.length; at += GATHER.most) goOut(group.slice(at, at + GATHER.most));
+  }
+}
+
+/** Whoever has no other work gets up. A bot at work sends one more person, and so does the lead, who may be needed at the door. */
+function guestFrom(profile, first) {
+  const isLead = profile === office.lead, isFree = (person) => !person.errand && !person.helpers.size && !isInHandoff(person);
+  const free = !isLead && present(profile).find((person) => isFree(person) && (person.job ? isOnlyMeeting(person.job) : true));
+  const isHome = first && !isLead && jobsOf(profile).every(isOnlyMeeting);
+  return free || join(profile, isHome ? freeSeat(profile) : undefined, { errand: "meeting", visits: !isHome });
+}
+
+/** They come together in front of the door, and leave through it one after the other. */
+function goOut(group) {
+  const line = [...group].sort((a, b) => leftOf(a) - leftOf(b)), gateX = () => ({ x: room.gate.x, y: room.walkY });
+  queue(["meeting door", ...group], async () => {
+    await Promise.all(line.map((person, index) => walk(person, [...wayOut(person), () => ({ x: index * GATHER.space, y: room.walkY })])));
+    if (!still.matches) await pause(1, {});
+    const byDoor = [...line].sort((a, b) => Math.abs(a.x - room.gate.x) - Math.abs(b.x - room.gate.x));
+    await Promise.all(byDoor.map(async (person, index) => {
+      if (index && !still.matches) await pause(index * DOOR_SECONDS, {});
+      await walk(person, [gateX, () => room.gate]);
+      Object.assign(person, { place: "gate", away: "" });
+    }));
+    render();
+  });
+}
+
+/** The result stays on the board for a moment, then the sign goes out and everybody comes back through the door. */
+async function endMeeting(id) {
+  await pause(RESULT_SECONDS, {});
+  if (!meetings.finish(id)) return;
+  for (const person of people.filter(({ meeting }) => meeting === id))
+    queue([person], () => comeBack(person)).then(() => settle(person));
+  render();
+}
+
+/** To their own desk, or to a free one if their chat goes on. Whoever was sent besides the others is not needed any more. */
+function comeBack(person) {
+  const { profile, job } = person, isNeeded = job || !present(profile).some((other) => other !== person && !other.meeting);
+  Object.assign(person, { meeting: "", errand: "" });
+  if (isNeeded) person.seat ??= freeSeat(profile, person);
+  if (!isNeeded || person.seat === undefined) return Object.assign(person, { leaving: true, visits: true });
+  const team = teams.get(profile);
+  team.seats = Math.max(team.seats, person.seat + 1);
+  render();
 }
 
 /** Give back empty seats. Only when nobody is looking: a finished card must not move the others. */
@@ -179,7 +249,7 @@ function tidy() {
   for (const [profile, team] of teams) {
     const mine = people.filter((person) => person.profile === profile);
     const visitor = !office.residents.some((resident) => resident.profile === profile);
-    if (visitor && !mine.some((person) => person.job || queues.has(person))) {
+    if (visitor && !mine.some((person) => person.job || person.meeting || queues.has(person))) {
       for (const person of mine) people.splice(people.indexOf(person), 1);
       teams.delete(profile);
     } else team.seats = Math.max(1, ...mine.flatMap(({ seat, sits }) => [seat, sits]).map((seat) => (seat ?? 0) + 1));
@@ -382,6 +452,8 @@ function render() {
   signals.renderGauges(office, room, gaugeHeight, (id) => openPanel({ kind: "gauge", id }));
   lines.renderStrip(room.strip ? room.strip.w * room.size : 0, room.size);
   lines.renderMap();
+  meetings.renderSign(room);
+  meetings.renderRoom();
   for (const [index, stage] of STAGES.entries()) renderColumn($("wall").children[index], stage);
   tracks = gapsToKeepClear();
   handoffs.showCaptions(room);
@@ -478,7 +550,9 @@ function createTeam({ profile }) {
 function updateTeam(element, { profile, name }) {
   const area = room.areas[profile], jobs = jobsOf(profile), count = say("team.jobs", { n: jobs.length });
   const seated = present(profile).filter((person) => person.seat !== undefined).sort((a, b) => a.seat - b.seat);
-  const seatless = jobs.filter((job) => !seated.some((person) => person.job === job)), hidden = seatless.length;
+  // A chat in a meeting has nobody at a desk, so only its subagents have to be counted here.
+  const isAway = (job) => people.some((person) => person.meeting && person.job === job);
+  const seatless = jobs.filter((job) => (isAway(job) ? job.helpers.length : !seated.some((person) => person.job === job))), hidden = seatless.length;
   const helping = seatless.reduce((sum, job) => sum + job.helpers.length, 0);
   const [sign, more, seats] = element.children;
   put(element, room.x0 + area.column * room.cell, area.y, area.across * room.cell, area.h);
@@ -512,14 +586,15 @@ function createSeat(person) {
 }
 
 /** The line under a desk without a card. */
-function whereabouts({ job, place, away }) {
+function whereabouts({ job, place, away, meeting }) {
+  if (meeting) return say("team.inMeeting");
   if (job) return job.card ? "" : chatName(job);
   if (place === "door") return say("team.atDoor");
   return away ? say("team.onBreak") : "";
 }
 
 function updateSeat(seat, person) {
-  const { job, profile } = person, area = room.areas[profile], spot = spotOf(profile, person.seat);
+  const { profile } = person, job = person.meeting ? null : person.job, area = room.areas[profile], spot = spotOf(profile, person.seat);
   const card = job?.card && cardOf(job.card), [worker, paper, places] = seat.children;
   const [bubble, words] = worker.children, [ticket, title] = words.children;
   put(seat, spot.x + 1 - room.x0 - area.column * room.cell, spot.y - area.y, room.cell - 2, art.ROW - 1);
@@ -903,6 +978,7 @@ function apply(next) {
   const unread = new Set(office.boards.filter(({ ok }) => !ok).map(({ slug }) => slug));
   lines.follow(office.lines, office.now, new Map(chosen.map(({ card, kind }) => [card, kind])), free - chosen.length, unread);
   handoffs.takeNote(office);
+  for (const id of meetings.follow(office.meetings ?? [], unread)) endMeeting(id);
   // Whoever gives a file away is found before the new state takes the job off them. After several hand-offs at once
   // the giver may be a bot that was never seen with the card. Then somebody else of that bot brings it.
   const givers = chosen.map(({ card, from }) => people.find((person) => person.job?.card === card && person.profile === from));
@@ -1161,7 +1237,7 @@ function drawSeated(tick) {
         if (sitting.rest === "nap") art.drawZs(ctx, spot.sitX, spot.sitY, beat);
       }
       for (const person of mine) if (person.seat === seat && person.helpers.size) helpers.draw(ctx, person, spot, tick);
-      art.drawDesk(ctx, spot.desk, spot.y, owner?.job?.activity, tick);
+      art.drawDesk(ctx, spot.desk, spot.y, owner?.meeting ? undefined : owner?.job?.activity, tick);
       if (sitting?.job?.workshop === "changing") art.drawHammer(ctx, sitting.look, spot.sitX, spot.sitY, tick);
     }
   }
@@ -1395,6 +1471,7 @@ const PANELS = {
     return say("panel.questions");
   },
 
+  said: (body, what) => meetings.saidPanel(body, what, get),
   alerts: async (body) => signals.alertPanel(body, office.signals),
   gauge: async (body, { id }) => signals.gaugePanel(body, office, id),
 
@@ -1488,8 +1565,13 @@ async function start() {
     colorOf, lookOf: (profile) => teams.get(profile)?.look ?? art.looksOf(profile),
     openCard: (card) => openPanel({ kind: "card", card }), openRuns: () => openPanel({ kind: "runs" }),
   });
+  meetings.start({
+    lookOf: (profile) => teams.get(profile)?.look ?? art.looksOf(profile), nameOf: (profile) => teams.get(profile)?.name ?? profile,
+    boardOf, colorOf, duration, openPanel, get lead() { return office.lead; },
+  }, about.conclusions);
   await poll();
   lines.readAddress();
+  meetings.readAddress();
   requestAnimationFrame(frame);
 }
 

@@ -22,7 +22,7 @@ from .records import Records
 
 WEB = HERE / "web"
 FILES = {"/": ("index.html", "text/html"), "/office.css": ("office.css", "text/css"),
-         **{f"/{name}.js": (f"{name}.js", "text/javascript") for name in ("office", "page", "scene", "handoffs", "helpers", "lines", "route", "rail", "signals")}}
+         **{f"/{name}.js": (f"{name}.js", "text/javascript") for name in ("office", "page", "scene", "handoffs", "helpers", "lines", "meetings", "route", "rail", "signals")}}
 COOKIE = "__Host-pixel-office"      # browsers accept a __Host- cookie only over HTTPS and only for this exact host
 FORM_BYTES = 4096
 PAGE_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
@@ -55,7 +55,8 @@ class App:
         if path == "/state":
             return 200, "application/json", self.state()
         if path == "/text":
-            data = {"title": self.config.title, "language": self.config.language, "text": self.text}
+            data = {"title": self.config.title, "language": self.config.language, "text": self.text,
+                    "conclusions": self.config.meetings.conclusions}
         elif path in ("/card", "/bot", "/statement"):
             try:
                 data = (self.records.card(first("id")) if path == "/card"

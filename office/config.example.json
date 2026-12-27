@@ -34,6 +34,7 @@
     "start": "[MEETING]",
     "result": "[MEETING RESULT]",
     "conclusion": "Conclusion:",
+    "conclusions": ["yes", "no", "owner decides"],
     "channel": "meeting-channel",
     "participants": {"guest-1": "maker", "guest-2": "checker", "guest-3": "artist"}
   },
