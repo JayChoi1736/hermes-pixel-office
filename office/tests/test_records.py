@@ -265,6 +265,23 @@ class Workshop(OfficeCase):
         self.demo.end_session("lead", "bench")
         self.assertEqual(self.mark(), ["talking"])
 
+    def test_a_change_that_is_over_does_not_come_back_when_the_newer_chat_ends_or_goes_quiet(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.tool("lead", "bench", "patch")
+        for number, leave in enumerate((lambda: self.demo.end_session("lead", "one"), lambda: self.clock.sleep(301)), 1):
+            name = "one" if number == 1 else "two"
+            self.clock.sleep(1)
+            self.demo.chat("lead", "discord", name, place=f"thread-{number}", parent="bench-7001")
+            self.demo.tool("lead", name, "terminal")
+            # The channel chat still counts, because its helper goes on.
+            self.demo.on_profile("lead", ("INSERT OR REPLACE INTO sessions VALUES ('help','subagent','','bench',?,NULL,?,'tool running: terminal',NULL,NULL)",
+                                          (self.clock(), self.clock() + 301)))
+            self.assertEqual(self.mark(), ["talking"])
+            leave()
+            self.assertEqual(self.mark(), ["talking"], f"the thread has {'ended' if number == 1 else 'gone quiet'}")
+        self.demo.call("lead", "bench", "patch")
+        self.assertEqual(self.mark(), ["changing"], "a new change")
+
     def test_only_the_tools_that_are_there_to_change_something_count(self):
         self.demo.chat("lead", "discord", "bench", place="bench-7001")
         for tool, mark in (("write_file", "changing"), ("terminal", "talking"), ("patch", "changing"), ("execute_code", "talking"),
