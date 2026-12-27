@@ -41,7 +41,8 @@ class Element {
   setAttribute() {}
   close() {}
   addEventListener(name, listener) { this.listeners[name] = listener; }
-  getContext() { return new Proxy({ measureText(text) { return { width: text.length * parseFloat(this.font.split(" ")[1]) * 0.6 }; } }, { get: (target, name) => target[name] ?? (() => {}) }); }
+  getContext() { return new Proxy({ fillRect(x, y, w, h) { if (this.fillStyle === "#ffe14d" && w === 2 && h === 2) badges++; },
+    drawImage() { badges = 0; }, measureText(text) { return { width: text.length * parseFloat(this.font.split(" ")[1]) * 0.6 }; } }, { get: (target, name) => target[name] ?? (() => {}) }); }
   /** Only the columns of the wall have a place: they stand beside each other. */
   getBoundingClientRect() {
     const column = this.parent?.parent?.children.indexOf(this.parent) ?? 0;
@@ -49,6 +50,7 @@ class Element {
   }
 }
 
+let badges = 0;                     // of subagents in the last picture of the room
 const byId = new Map(), page = new Element();
 let next = null, frame = null, now = 1000;
 Object.assign(globalThis, {
@@ -74,15 +76,18 @@ while (!frame) await settled();
 
 const nameOf = (person) => `${person.profile}#${person.key}`;
 
-/** The labels of the subagents of each job, and whether they and the "+N" are as many as the state says. */
+/** The labels of the subagents of each job, and whether they, the drawn badges and every "+N" are as many as the state says. */
 function helpersOn({ people, room, spotOf }, wrong) {
+  const numbers = document.getElementById("teams").children.flatMap((team) => [team.children[1].children[1], ...team.querySelectorAll(".others")]);
+  const behind = numbers.reduce((sum, { textContent }) => sum + Number(textContent), 0), all = next.jobs.reduce((sum, job) => sum + job.helpers.length, 0);
+  if (badges + behind !== all) wrong.add(`${badges} drawn subagents +${behind} instead of ${all}`);
   const seats = new Map(document.getElementById("teams").children.flatMap((team) => team.children[2].children).map((seat) => [seat.dataset.key, seat]));
   const found = {};
   for (const person of people.filter(({ job, leaving, seat }) => job && !leaving && seat !== undefined)) {
     const [worker, , places] = seats.get(person.key).children, labels = places.children.filter(({ className }) => className === "helper");
     const more = places.children.find(({ className }) => className === "others")?.textContent ?? "", live = person.job.helpers.length;
-    if (labels.length !== Math.min(3, live) || labels.length + Number(more) !== live) wrong.add(`${labels.length} subagents ${more} instead of ${live}`);
-    if (live || person.helpers.size) found[person.job.card] = { says: labels.map(({ textContent }) => textContent), more, parent: worker.children[0].textContent };
+    if (labels.length > 3 || labels.length + Number(more) !== live) wrong.add(`${labels.length} subagents ${more} instead of ${live}`);
+    if (live || person.helpers.size) found[person.job.card] = { says: labels.map(({ textContent }) => textContent), more, parent: worker.children[0].textContent, below: worker.children[1].children[1].textContent };
     const spot = spotOf(person.profile, person.seat);
     const boxes = [...person.helpers.values()].filter(({ at, handed }) => at && !handed).map((figure) => positionOf(figure, spot));
     for (const [index, box] of boxes.entries()) {
@@ -112,7 +117,7 @@ for (const [index, step] of steps.entries()) {
   }
   if (step.press) document.getElementById("replay").listeners.click();
   const captions = new Set(), files = [], wrong = new Set(), noteFile = (text) => files.at(-1) === text || files.push(text);
-  let scenes = 0, helpers = {}, walked = false;
+  let scenes = 0, helpers = {}, walked = false, slips = 0;
   for (let time = 0; time < step.seconds; time += 0.1) {
     now += 100;
     frame(now);
@@ -130,6 +135,9 @@ for (const [index, step] of steps.entries()) {
       if (isLine && top < room.wall - 7) wrong.add("a caption covers a window");
       if (middle - half < 38 || middle + half > room.w) wrong.add("a caption is outside the floor");
     }
+    const giving = people.filter((person) => [...person.helpers.values()].some(({ handed }) => handed));
+    slips = Math.max(slips, giving.length);
+    if (giving.some(({ place }) => place !== "desk")) wrong.add("nobody is there to take a slip");
     walked ||= people.some((person) => [...person.helpers.values()].some((figure) => positionOf(figure, spotOf(person.profile, person.seat)).part < 4));
     for (const person of people) if (person.file) noteFile(`${person.profile} ${person.face ? "holds" : "walks with"}${person.file.returned ? " returned" : ""}`);
     if (flights.size) noteFile("flies");
@@ -149,7 +157,7 @@ for (const [index, step] of steps.entries()) {
   shown.push({
     captions: [...captions], scenes, files, wrong: [...wrong], log: log.slice(told), button: button.hidden ? "" : button.textContent,
     desks: people.filter(({ place, job }) => job && place === "desk").map(({ job, sits }) => [job.card, sits]), tracks: tracks.length,
-    moving: people.filter(({ place }) => place === "moving").length, helpers, walked, areas: inside().room.areas,
+    moving: people.filter(({ place }) => place === "moving").length, helpers, walked, slips, areas: inside().room.areas,
     figures: people.reduce((sum, person) => sum + person.helpers.size, 0),
   });
   told = log.length;

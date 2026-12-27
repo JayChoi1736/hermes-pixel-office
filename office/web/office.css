@@ -81,6 +81,9 @@ canvas{position:absolute;left:0;top:0;image-rendering:pixelated}
 .sign .count{color:var(--gold)}
 .sign .count:empty{display:none}
 .team>.more{color:var(--gold);font-weight:bold}
+/* The subagents of these jobs, with the badge that they wear. */
+.helping:not(:empty){margin-left:calc(2*var(--u))}
+.helping:not(:empty)::before{content:"";display:inline-block;width:calc(2*var(--u));height:calc(2*var(--u));margin-right:var(--u);background:#ffe14d}
 .worker{position:absolute;inset:0;padding:0;border:0;background:none;text-align:center}
 .bubble{position:absolute;left:50%;top:0;transform:translateX(-50%);max-width:100%;height:calc(7*var(--u));
   padding:0 calc(1.3*var(--u));background:#efe9fb;color:#1a1423;font-size:max(10px,calc(3.4*var(--u)));
@@ -106,6 +109,8 @@ canvas{position:absolute;left:0;top:0;image-rendering:pixelated}
 .helped .words{left:calc(4*var(--u));right:var(--u)}
 .helped .words .ticket{display:none}
 .helped .words .title,.helped .words .ticket:not(:empty)+.title{-webkit-line-clamp:1;word-break:break-all}
+/* What the job does besides: two small lines. */
+.helped .words .title.besides,.helped .words .ticket:not(:empty)+.title.besides{-webkit-line-clamp:2;color:#fff;font-size:max(9px,calc(2.8*var(--u)));line-height:calc(3*var(--u));word-break:keep-all}
 .crowded .words{right:calc(12*var(--u))}
 .helper{position:absolute;left:calc(4*var(--u));right:var(--u);top:calc((40 + 8*var(--slot))*var(--u));height:calc(7.4*var(--u));padding:0 0 0 calc(6*var(--u));
   border:0;background:none;text-align:left}

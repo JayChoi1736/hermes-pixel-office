@@ -7,7 +7,7 @@ SAY = ["Researching", "Reading code", "Running a command", "Writing code", "Thin
 
 
 class Helpers(PageCase):
-    """The player itself compares the labels and "+N" with the state in every frame, and looks for figures that overlap."""
+    """The player itself compares the drawn figures, the labels and "+N" with the state in every frame, and looks for figures that overlap."""
 
     def send_out(self, card, *tools):
         self.demo.work(card, "delegate_task")
@@ -29,7 +29,8 @@ class Helpers(PageCase):
             self.look(10)
             after = self.page()[1]
             if number:
-                self.assertEqual(after["helpers"][card], {"says": SAY[:min(3, number)], "more": more, "parent": f"Working with subagents · {number}"})
+                self.assertEqual(after["helpers"][card], {"says": SAY[:min(3, number)], "more": more,
+                                                         "parent": f"Working with subagents · {number}", "below": f"kite {number}"})
             else:
                 self.assertNotIn(card, after["helpers"])
 
@@ -49,6 +50,44 @@ class Helpers(PageCase):
         self.assertEqual((back["helpers"][card]["says"], back["helpers"][card]["more"]), (["Researching", "Writing code", "Running a command"], "+1"))
         self.assertEqual([step["figures"] for step in (out, back, home)], [3, 3, 0])
         self.assertEqual(empty["helpers"], {})
+
+    def test_the_number_stays_while_their_parent_does_something_else(self):
+        card = self.work()
+        helpers = self.send_out(card, *TOOLS[:4])
+        self.look(1)
+        self.demo.work(card, "patch")
+        self.look(1)
+        self.end(*helpers)
+        self.look(10)
+        alone, both, after = self.page()
+        self.assertEqual([step["helpers"][card][key] for step in (alone, both) for key in ("parent", "below")],
+                         ["Working with subagents · 4", "kite", "Working with subagents · 4", "Writing code"])
+        self.assertEqual(after["helpers"], {})
+
+    def test_they_bring_the_slip_back_when_the_job_ends_with_them(self):
+        ends = {"done": self.demo.complete, "handed over": self.send, "blocked": lambda card: self.demo.block(card, "[BLOCKED] no paint")}
+        for others in (0, 1):
+            for name, finish in ends.items():
+                with self.subTest(name, others=others):
+                    kept = [self.work(f"other {number}") for number in range(others)]
+                    card = self.work()
+                    helpers = self.send_out(card, *TOOLS[:4])
+                    self.look(5)
+                    self.end(*helpers)
+                    finish(card)
+                    self.look(30)
+                    before, after = self.page()
+                    self.assertEqual((before["figures"], after["figures"], after["slips"], after["moving"]), (3, 0, 1, 0))
+                    for other in kept + [card] * (name == "handed over"):
+                        self.demo.complete(other)
+
+    def test_jobs_without_a_seat_count_too(self):
+        cards = [self.work(f"kite {number}") for number in range(14)]
+        self.look(1)
+        for card in cards:
+            self.send_out(card, *TOOLS[:4])
+        self.look(12)
+        self.assertEqual(self.page()[-1]["figures"], 36)
 
     def test_whoever_is_there_when_the_page_opens_does_not_walk(self):
         self.send_out(self.work(), *TOOLS)

@@ -53,7 +53,7 @@ The plugin in the root of this repository also uses port 8113. Set another `port
 - A bot in a [workshop](#settings) chat wears a helmet and an orange vest, and swings a hammer while it changes something.
 - A subagent is a small figure with a yellow badge, in the shirt of its team. It takes a slip of paper from the desk of the job
   that started it to a place in front of that desk, says what it does, and brings the slip back when it ends. Each job shows
-  three of them, and "+N" opens the list of all.
+  three of them, and "+N" opens the list of all. Whoever goes back has a green slip and no badge, and is not counted any more.
 - When a card goes to review, its worker brings the file to the reviewer. Both stand face to face under a short caption, and
   the reviewer sits down with the file. A returned file has a red mark, and the caption says how often the card came back.
   A finished card is carried to the wall. If the worker was not in the room, somebody else of that bot brings the file.

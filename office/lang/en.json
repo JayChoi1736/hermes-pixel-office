@@ -127,5 +127,6 @@
   "team.atDoor": "At the door",
   "team.jobs": "{n} jobs",
   "team.more": "{name}: {n} more jobs",
+  "team.moreHelpers": "{name}: {n} more jobs with {helpers} subagents",
   "team.onBreak": "On a break"
 }

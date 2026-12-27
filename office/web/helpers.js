@@ -1,5 +1,6 @@
 // Subagents: small figures with a place of their own in front of the desk of the job that started them. The first three of a
-// job are visible, and the others are behind a "+N". The labels show at once what /state says; the figures walk to them.
+// job are visible, and the others are behind a "+N". Whoever has not left the desk yet counts for the "+N", so that figures and
+// "+N" are always as many as /state says. Whoever goes back has given up the badge and counts no more.
 import { button, make, say, setText, sync } from "./page.js";
 import { DESK_FRONT, drawHelper, drawSlip, HELPER, HELPERS_TOP, looksOf, rect } from "./scene.js";
 
@@ -9,13 +10,13 @@ const SPACE = 12;                   // between two on the way, so that they do n
 const HANDS = 5;                    // from the start of the way to where somebody hands the slip back
 const HAND_SECONDS = 0.6;
 
-/** Takes the helpers of the job from the new state. A figure is {look, slot, at: how far it is on its way, goesBack, handed: 0 to 1}. */
+/** Takes the helpers of the job from the new state. A figure is {look, slot, at: how far it is on its way, goesBack, handed: 0 to 1}.
+ *  Without a job all of them go back, and whoever had it waits for them at the desk. */
 export function follow(person, inPlace) {
   const figures = person.helpers, live = [...(person.job?.helpers ?? [])].sort((a, b) => a.since - b.since);
-  if (!person.job) figures.clear();             // the desk is about to be left, and nobody is there to take a slip
   for (const [id, figure] of figures) {
     const isLive = live.some((helper) => helper.id === id);
-    if (figure.goesBack && isLive) figures.delete(id);
+    if (figure.goesBack ? isLive : !isLive && !isOut(figure)) figures.delete(id);
     figure.goesBack = !isLive;
   }
   const slotsOf = (goesBack) => [...figures.values()].filter((figure) => figure.goesBack === goesBack).map(({ slot }) => slot);
@@ -26,6 +27,14 @@ export function follow(person, inPlace) {
     if (free.length && !figures.has(id))
       figures.set(id, { look: { ...looksOf(id), shirt: person.look.shirt }, slot: free.shift(), at: inPlace ? Infinity : 0, goesBack: false, handed: 0 });
 }
+
+const isOut = ({ at }) => at > 0;
+
+/** The subagents of the job that somebody can see now, without those who go back. */
+export const visible = ({ helpers }) => [...helpers].filter(([, figure]) => isOut(figure) && !figure.goesBack);
+
+/** Has everybody who finished given the slip back? */
+export const areBack = ({ helpers }) => ![...helpers.values()].some(({ goesBack }) => goesBack);
 
 // ---- the way -------------------------------------------------------------------------------------------------------
 
@@ -48,6 +57,10 @@ export function positionOf({ at, slot }, spot) {
   }
   return { ...way.at(-1), part: way.length };
 }
+
+/** Is one of them in the gap beside the desk, or about to be there? */
+export const areInGap = ({ helpers }, spot) => [...helpers.values()].some((figure) =>
+  isOut(figure) && figure.at < lengthOf(wayTo(spot, figure.slot)) && !(figure.goesBack && figure.at <= HANDS));
 
 /** One frame for the helpers of one job. `isClear` says whether nobody walks through the gap beside the desk. Returns whether something moved. */
 export function step({ helpers }, spot, seconds, isClear) {
@@ -84,7 +97,7 @@ export function step({ helpers }, spot, seconds, isClear) {
 
 /** Before the desk is drawn, because some of them are behind it. */
 export function draw(ctx, { helpers }, spot, tick) {
-  const figures = [...helpers.values()], lowest = Math.max(-1, ...figures.filter(({ goesBack }) => !goesBack).map(({ slot }) => slot));
+  const figures = [...helpers.values()].filter(isOut), lowest = Math.max(-1, ...figures.filter(({ goesBack }) => !goesBack).map(({ slot }) => slot));
   const line = spot.x + 4, from = spot.y + DESK_FRONT + 1;
   if (lowest >= 0) {
     for (let x = spot.desk - 1; x > line; x -= 2) rect(ctx, x, from, 1, 1, "#e8c170");
@@ -99,10 +112,10 @@ export function draw(ctx, { helpers }, spot, tick) {
       ctx.clip();
     }
     drawHelper(ctx, figure.look, x, y + Math.max(0, handed - 0.5) * 2 * HELPER.h, {
-      step: stands || handed ? undefined : tick, slip: !handed && (!stands || figure.goesBack), works: stands && (tick + figure.slot) % 6 < 3,
+      step: stands || handed ? undefined : tick, slip: !handed && (!stands || figure.goesBack), isDone: figure.goesBack, works: stands && (tick + figure.slot) % 6 < 3,
     });
     ctx.restore();
-    if (handed) drawSlip(ctx, x + (spot.desk + 12 - x) * Math.min(1, handed * 2), y + 2);
+    if (handed) drawSlip(ctx, x + (spot.desk + 12 - x) * Math.min(1, handed * 2), y + 2, true);
   }
 }
 
@@ -111,7 +124,7 @@ export function draw(ctx, { helpers }, spot, tick) {
 /** What each visible one does, and how many more there are. `open` shows the panel of the job with the whole list. */
 export function render(container, person, name, open) {
   const live = new Map((person.job?.helpers ?? []).map((helper) => [helper.id, helper]));
-  const shown = [...person.helpers].filter(([, { goesBack }]) => !goesBack).sort(([, a], [, b]) => a.slot - b.slot)
+  const shown = visible(person).sort(([, a], [, b]) => a.slot - b.slot)
     .map(([id, { slot }]) => ({ ...live.get(id), slot }));
   const more = live.size - shown.length;
   sync(container, more ? [...shown, { id: "more", more }] : shown, ({ id }) => id, (item) => {

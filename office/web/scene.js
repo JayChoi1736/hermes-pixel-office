@@ -175,22 +175,22 @@ export function drawCarriedHammer(ctx, look, x, y, tick) {
   rect(ctx, x + 6, top + 3, 2, 2, look.skin);
 }
 
-/** A subagent: smaller than a worker, in the shirt of its team and with a yellow badge. pose: {step} while walking, {slip}, {works}. */
-export function drawHelper(ctx, look, x, y, { step, slip = false, works = false }) {
+/** A subagent: smaller than a worker, in the shirt of its team and with a yellow badge until it {isDone}. pose: {step} while walking, {slip}, {works}. */
+export function drawHelper(ctx, look, x, y, { step, slip = false, works = false, isDone = false }) {
   const top = y + (works ? 1 : 0);
   rect(ctx, x + 1, top, 3, 1, look.hair);
   rect(ctx, x + 1, top + 1, 3, 2, look.skin);
   for (const eye of [1, 3]) rect(ctx, x + eye, top + 1, 1, 1, "#111");
   rect(ctx, x, y + 3, HELPER.w, 3, look.shirt);
-  rect(ctx, x + 1, y + 3, 2, 2, "#ffe14d");
+  if (!isDone) rect(ctx, x + 1, y + 3, 2, 2, "#ffe14d");
   for (const leg of [1, 3]) if (step === undefined || step % 2 === leg >> 1) rect(ctx, x + leg, y + 6, 1, 1, "#efe9fb");
-  if (slip) drawSlip(ctx, x + 4, y + 2);
+  if (slip) drawSlip(ctx, x + 4, y + 2, isDone);
 }
 
-/** The slip of paper with the part of the task that a subagent gets. */
-export function drawSlip(ctx, x, y) {
-  rect(ctx, x, y, 3, 3, "#fffaf0");
-  rect(ctx, x, y + 1, 2, 1, "#6b6478");
+/** The slip of paper with the part of the task that a subagent gets. It is green when that part is over. */
+export function drawSlip(ctx, x, y, isDone = false) {
+  rect(ctx, x, y, 3, 3, isDone ? "#7ee08f" : "#fffaf0");
+  rect(ctx, x, y + 1, 2, 1, isDone ? "#1c7a3c" : "#6b6478");
 }
 
 /** What somebody at the coffee machine or the plant holds. `x` and `y` are those of the person. */

@@ -127,5 +127,6 @@
   "team.atDoor": "문 앞에 있음",
   "team.jobs": "작업 {n}건",
   "team.more": "{name}: 작업 {n}건 더 보기",
+  "team.moreHelpers": "{name}: 작업 {n}건과 서브에이전트 {helpers}명 더 보기",
   "team.onBreak": "잠깐 쉬러 감"
 }
