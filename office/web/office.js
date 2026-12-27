@@ -271,9 +271,17 @@ function arrange(wide, perLine, top) {
   return { areas, wide, h: y + tallest };
 }
 
-/** The plan with the largest pixels, for a scene that begins `above` pixels below the top of the page. */
+/**
+ * The plan with the largest pixels, for a scene that begins `above` pixels below the top of the page. A scroll bar takes width only
+ * if this plan needs one: the bar of the moment can come from the old plan below a header or gauges that have just grown.
+ */
 function largest(above) {
-  const width = $("scene").clientWidth, narrow = width < 640;
+  const next = largestIn(innerWidth, above);
+  return above + next.h * next.size <= innerHeight ? next : largestIn($("scene").clientWidth, above);
+}
+
+function largestIn(width, above) {
+  const narrow = width < 640;
   const most = Math.max(...STAGES.map((stage) => office.stages[stage]));
   let next;
   for (let size = narrow ? 3 : 6; size >= 3; size--) {        // the largest pixels that need no scrolling

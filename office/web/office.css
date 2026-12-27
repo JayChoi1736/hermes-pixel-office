@@ -28,7 +28,7 @@ header label{display:flex;align-items:center;gap:6px;color:var(--dim);cursor:poi
 
 /* AI quota. The script hangs the gauges on the wall above the door, or leaves them as a row below the header. */
 #gauges{position:absolute;z-index:1}
-#gauges.row{position:static;display:flex;gap:6px;padding:4px 12px;overflow-x:auto;border-bottom:2px solid #3a2f4b;--h:34px}
+#gauges.row{position:static;display:flex;gap:6px;padding:4px 12px;overflow-x:auto;border-bottom:2px solid #3a2f4b;--h:34px;min-height:calc(var(--h) + 9px)}
 .row .gauge{flex:1 0 98px;min-width:max-content;max-width:200px}
 .gauge{--level:#5fce7a;display:grid;grid-template:1fr auto/1fr auto;align-items:center;gap:0 4px;width:100%;height:calc(var(--h) - 1px);
   padding:0 4px 2px;border:0;background:#1b1328;text-align:left;font-size:var(--text);line-height:1}
