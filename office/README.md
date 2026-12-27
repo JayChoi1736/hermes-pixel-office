@@ -328,6 +328,7 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 - Text of cards, meetings, and alerts that looks like a key, a token, or a password is masked. The rules know common formats only, so do not put
   secrets on cards.
 - The page loads nothing from other sites.
+- The office reads a database again only after its file has changed. Until then it keeps the rows it needs in memory.
 - A missing or locked database leaves that board or bot empty until it can be read again.
 
 ## Run the tests

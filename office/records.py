@@ -10,12 +10,12 @@ import json
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import signals
 from .config import Config
+from .databases import Databases, coarse, read_only
 from .meetings import Meetings
 from .runs import COLUMNS, Runs
 from .text import MASK, clean, cut, every_text, reference     # noqa: F401 (MASK is part of what this module offers)
@@ -101,29 +101,6 @@ def payload_of(row):
     return data if isinstance(data, dict) else {}
 
 
-@contextmanager
-def read_only(path: Path):
-    """A read-only connection with one consistent view of the file.
-
-    A WAL database without its -wal file was closed cleanly and is complete. Opened with mode=ro alone, SQLite would
-    either fail or create that file, so such a database is read as it is (immutable=1).
-    """
-    db = None
-    try:
-        with open(path, "rb") as file:
-            wal = file.read(20)[18:] == b"\2\2"
-        closed = "&immutable=1" if wal and not Path(f"{path}-wal").exists() else ""
-        db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro{closed}", uri=True, timeout=0.2, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        db.execute("BEGIN")
-        yield db
-    except OSError as error:
-        raise sqlite3.OperationalError(str(error)) from None
-    finally:
-        if db:
-            db.close()
-
-
 @dataclass(frozen=True)
 class Board:
     slug: str
@@ -135,6 +112,7 @@ class Board:
 class Records:
     def __init__(self, config: Config, clock=time.time):
         self.config, self.clock = config, clock
+        self.databases = Databases()
         self.ticket = re.compile(config.ticket_pattern)
         self.runs = Runs(config.runs)
         self.meetings = Meetings(config.meetings, self.name, config.hidden_profiles)
@@ -189,11 +167,7 @@ class Records:
             entry = {"slug": board.slug, "name": board.name, "color": board.color, "ok": True}
             boards.append(entry)
             try:
-                with read_only(board.path) as db:
-                    part = self._board(db, board, now)
-                    if self.config.replay:
-                        replay += self._replay(db, board, now)
-                    booked += self.meetings.on_board(db, board.slug, now)
+                part = self.databases.ask(board.path, "board", lambda db: self._board(db, board, now))
             except sqlite3.Error:
                 entry["ok"] = False     # a busy or broken board looks empty until the next poll
                 continue
@@ -204,6 +178,8 @@ class Records:
             lines += part["lines"]
             handoffs += part["handoffs"]
             questions += part["questions"]
+            replay += part["replay"]
+            booked += part["meetings"]
         cards.sort(key=lambda card: card.pop("order"))
         handoffs.sort(key=lambda item: item["at"])
         lines.sort(key=self._line_order)
@@ -235,8 +211,10 @@ class Records:
 
     def _board(self, db, board, now):
         cards, runs, statuses = [], [], {}
-        rows = db.execute(f"SELECT {COLUMNS} FROM tasks WHERE status != 'archived' AND (status != 'done' OR completed_at > ?)",
-                          (now - DONE_SECONDS,)).fetchall()
+        since = now - DONE_SECONDS
+        rows = [row for row in db.execute(
+            f"SELECT {COLUMNS} FROM tasks WHERE status != 'archived' AND (status != 'done' OR completed_at > ?)", (coarse(since),))
+            if row["status"] != "done" or row["completed_at"] > since]
         for row in rows:
             statuses[row["status"]] = statuses.get(row["status"], 0) + 1
             run = self._run(db, row, f"{board.slug}/{row['id']}") if row["status"] == "running" else None
@@ -247,6 +225,8 @@ class Records:
         questions = self._questions(db, board, [r for r in rows if r["status"] in STUCK])
         return {"cards": cards, "runs": runs, "statuses": statuses, "cursor": cursor, "questions": questions,
                 "handoffs": self._handoffs(db, board, cursor - HANDOFF_ROWS, now - HANDOFF_SECONDS),
+                "replay": self._replay(db, board, now) if self.config.replay else [],
+                "meetings": self.meetings.on_board(db, board.slug, now),
                 "lines": self._lines(db, board, cards, questions, now)}
 
     def _card(self, board, row, run=None):
@@ -328,15 +308,15 @@ class Records:
         """The last hand-offs of the day."""
         return self._handoffs(db, board, 0, now - REPLAY_SECONDS, REPLAYS)
 
-    def _handoffs(self, db, board, after, since, limit=-1):
+    def _handoffs(self, db, board, after, since, limit=None):
         """Each with the number of times that its card had been returned by then."""
         rows = db.execute(f"SELECT e.id, e.task_id, e.kind, e.payload, e.created_at, r.profile, t.title FROM task_events e "
                           f"LEFT JOIN task_runs r ON r.id = e.run_id LEFT JOIN tasks t ON t.id = e.task_id "
                           f"WHERE e.id > ? AND e.created_at > ? "
-                          f"AND e.kind IN ({','.join('?' * len(HANDOFFS))}) ORDER BY e.id DESC LIMIT ?",
-                          (after, since, *HANDOFFS, limit)).fetchall()
+                          f"AND e.kind IN ({','.join('?' * len(HANDOFFS))}) ORDER BY e.id DESC",
+                          (after, coarse(since), *HANDOFFS)).fetchall()
         found = []
-        for row in reversed(rows):
+        for row in reversed([row for row in rows if row["created_at"] > since][:limit]):
             data, giver, taker = payload_of(row), row["profile"] or "", ""
             if row["kind"] == "review_requested":
                 giver, taker = data.get("implementer") or giver, data.get("reviewer") or ""
@@ -398,8 +378,7 @@ class Records:
             try:
                 if profile not in files:
                     raise sqlite3.OperationalError("no session database")
-                with read_only(files[profile]) as db:
-                    jobs += self._profile_jobs(db, profile, mine, now)
+                jobs += self.databases.ask(files[profile], "jobs", lambda db: self._profile_jobs(db, profile, mine, now))
             except sqlite3.Error:
                 jobs += [self._job(profile, None, now, run) for run in mine]
         return sorted(jobs, key=lambda job: job["since"])
@@ -407,8 +386,10 @@ class Records:
     def _profile_jobs(self, db, profile, runs, now):
         columns = ("id, source, title, parent_session_id, started_at, ended_at, last_activity_at, "
                    "last_activity_description")
-        rows = db.execute(f"SELECT {columns} FROM sessions WHERE ended_at IS NULL "
-                          "AND coalesce(last_activity_at, started_at) > ?", (now - ACTIVE_SECONDS,)).fetchall()
+        since = now - ACTIVE_SECONDS
+        rows = [row for row in db.execute(f"SELECT {columns} FROM sessions WHERE ended_at IS NULL "
+                                          "AND coalesce(last_activity_at, started_at) > ?", (coarse(since),))
+                if (row["started_at"] if row["last_activity_at"] is None else row["last_activity_at"]) > since]
         active = {row["id"]: row for row in rows}
 
         def session(key):
@@ -507,26 +488,27 @@ class Records:
         """The meetings to show, with what everybody said."""
         files = self.session_files()
         self._learn_places(files)
-        chats = self._ask(files, files, lambda db, profile: self.meetings.chats(db, now))
+        chats = self._ask(files, files, "chats", lambda db, profile: self.meetings.chats(db, now))
         talks = self.meetings.talks(chats, now)
-        self._ask(files, talks, lambda db, profile: [self.meetings.follow(db, chat, now) for chat in talks[profile]])
+        self._ask(files, talks, "work", lambda db, profile: [self.meetings.follow(db, chat, now) for chat in talks[profile]])
         meetings = self.meetings.shown(booked, chats, now)
         guests = {profile for meeting in meetings for profile, _ in meeting.sessions}
-        self._ask(files, guests, lambda db, profile: [self.meetings.listen(db, profile, meeting, now) for meeting in meetings])
+        heard = self._ask(files, guests, "statements",
+                          lambda db, profile: [self.meetings.listen(db, profile, meeting, now) for meeting in meetings])
+        for number, meeting in enumerate(meetings):
+            meeting.statements = sorted((said for mine in heard.values() for said in mine[number]), key=lambda said: (said["at"], said["who"]))
         return meetings
 
     def _learn_places(self, files):
-        self._ask(files, files, self.meetings.learn)
+        self._ask(files, files, "places", self.meetings.learn)
         self.meetings.use_places()
 
-    @staticmethod
-    def _ask(files, profiles, question):
+    def _ask(self, files, profiles, name, question):
         """Bot -> the answer of its database. A bot whose database cannot be read is left out."""
         answers = {}
         for profile in profiles:
             try:
-                with read_only(files[profile]) as db:
-                    answers[profile] = question(db, profile)
+                answers[profile] = self.databases.ask(files[profile], name, lambda db: question(db, profile))
             except sqlite3.Error:
                 continue
         return answers
