@@ -442,9 +442,12 @@ def day(demo: Demo):
             demo.work(card, "read_file")
             yield 4
             demo.work(card, "delegate_task")
-            helpers = send_helpers(demo, card)
-            yield 8
-            dismiss(demo, helpers)
+            helpers = send_helpers(demo, card, ("web_search", "read_file", "terminal", "patch"))
+            yield 5
+            dismiss(demo, helpers[:2])
+            yield 5
+            dismiss(demo, helpers[2:])
+            yield 3
             for tool in ("patch", "terminal"):
                 demo.work(card, tool)
                 yield 4

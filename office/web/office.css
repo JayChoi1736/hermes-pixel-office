@@ -87,15 +87,36 @@ canvas{position:absolute;left:0;top:0;image-rendering:pixelated}
   line-height:calc(7*var(--u));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bubble.think{background:#5b4d78;color:#fff}
 .bubble.idle,.bubble.quiet{background:none;color:var(--dim)}
+/* The longest text, with a number that must stay visible: two lines. */
+.bubble.delegate{top:calc(-2*var(--u));width:max-content;max-width:min(100%,32*var(--u));height:calc(9*var(--u));padding:0 calc(.6*var(--u));
+  line-height:calc(4.4*var(--u));white-space:normal;word-break:keep-all}
 .words{position:absolute;left:var(--u);right:var(--u);top:calc(34*var(--u));font-size:max(11px,calc(3.5*var(--u)));
   line-height:calc(5.4*var(--u))}
 /* Somebody walks past, with a file up to 5 units into the seat. */
 .narrow .words{left:calc(4*var(--u));right:calc(4*var(--u))}
-.narrow .bubble{max-width:calc(100% - 8*var(--u))}
+.narrow .bubble{max-width:min(32*var(--u),100% - 8*var(--u))}
 .words .ticket,.words .title{display:block;overflow:hidden}
-.words .title{display:-webkit-box;color:var(--dim)}
+.words .title{display:-webkit-box;-webkit-line-clamp:4;color:var(--dim)}
+.words .ticket:not(:empty)+.title{-webkit-line-clamp:3;word-break:keep-all}
 .seat .paper{position:absolute;left:var(--desk);top:calc(19*var(--u));z-index:1}
 .seat .paper.away{visibility:hidden}
+
+/* Subagents, below the desk. Their job keeps one line of its title, because the paper on the desk shows it too. The places
+   are those of HELPERS_TOP and HELPER in scene.js, minus the unit between two seats. */
+.helped .words{left:calc(4*var(--u));right:var(--u)}
+.helped .words .ticket{display:none}
+.helped .words .title,.helped .words .ticket:not(:empty)+.title{-webkit-line-clamp:1;word-break:break-all}
+.crowded .words{right:calc(12*var(--u))}
+.helper{position:absolute;left:calc(4*var(--u));right:var(--u);top:calc((40 + 8*var(--slot))*var(--u));height:calc(7.4*var(--u));padding:0 0 0 calc(6*var(--u));
+  border:0;background:none;text-align:left}
+.says{display:inline-flex;align-items:center;max-width:100%;height:100%;padding:0 calc(.5*var(--u));overflow:hidden;background:#d9d0ea;color:#1a1423;
+  font-size:max(9px,calc(2.8*var(--u)));line-height:1.12;letter-spacing:-.3px;word-break:keep-all;vertical-align:top}
+.says.think{background:#5b4d78;color:#fff}
+.others{position:absolute;right:var(--u);top:calc(33.4*var(--u));min-width:calc(10*var(--u));height:calc(6*var(--u));padding:0 var(--u);border:0;background:#54381f;color:var(--gold);
+  font-size:max(11px,calc(3.5*var(--u)));font-weight:bold;line-height:calc(6*var(--u))}
+.narrow .helper,.narrow .others{right:calc(4*var(--u))}
+.narrow.helped .words{right:calc(4*var(--u))}
+.narrow.crowded .words{right:calc(16*var(--u))}
 
 /* Runs. --v is one art pixel of the tracks and trains, which are finer than the office. */
 #lines{position:absolute;background:#1b1328;border-top:2px solid var(--gold);box-shadow:0 2px 0 #15101f;font-size:calc(6.5*var(--v))}
@@ -205,7 +226,9 @@ i.blocked,.blocked>i,i.question,.question>i{background:#e0241b!important}
 .caption.single .note:not(:empty){margin-right:calc(2*var(--u))}
 
 .hot.paper,.paper:hover{outline:2px solid #fff;z-index:2}
-.hot .worker,.worker:hover{box-shadow:0 0 0 2px var(--gold);background:#e8c17022}
+.hot .worker,.worker:hover,.seat:has(.helper:hover,.helper:focus-visible) .worker{box-shadow:0 0 0 2px var(--gold);background:#e8c17022}
+.hot .says,.worker:hover~.helpers .says,.worker:focus-visible~.helpers .says{outline:2px solid var(--gold);outline-offset:-2px}
+.helper:hover .says,.helper:focus-visible .says{outline:2px solid #fff;outline-offset:0}
 
 #log{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
 

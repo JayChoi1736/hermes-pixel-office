@@ -2,7 +2,7 @@
 // Every unit here is one art pixel; the page scales the small canvases up without smoothing.
 
 export const DESK = 30;          // width of a desk
-export const ROW = 47;           // height of one row of desks, labels included
+export const ROW = 66;           // height of one row of desks, labels and the places of subagents included
 export const CELL = 40;          // narrowest seat
 export const SIGN = 10;          // height of a team's name sign
 export const BREAK = 15;         // floor along the wall, where the coffee, the water cooler and the plant stand
@@ -12,7 +12,8 @@ export const CAT = { w: 10, h: 6 };
 export const PAPER = { w: 24, h: 10 };
 export const FILE = { w: 10, h: 8 };     // in somebody's hands, one pixel wider than the body on each side
 // Inside a seat: where the character's head, the desk top and the desk front begin.
-export const HEAD = 9, DESK_TOP = 19, DESK_FRONT = 29;
+export const HEAD = 9, DESK_TOP = 19, DESK_FRONT = 29, HELPERS_TOP = 40;
+export const HELPER = { w: 5, h: 7, pitch: 8 };         // a subagent, and from one to the next below it
 
 const SKIN = ["#f0c8a0", "#c68b59", "#8d5524", "#ffdbac", "#e0ac69", "#a1665e"];
 const SHIRT = ["#4fa4d8", "#d84f6f", "#5fce7a", "#c9a227", "#9b6fd8", "#d87f4f", "#4fc4b8", "#c96fb0"];
@@ -174,22 +175,22 @@ export function drawCarriedHammer(ctx, look, x, y, tick) {
   rect(ctx, x + 6, top + 3, 2, 2, look.skin);
 }
 
-/** A helper rises from behind the desk: `out` goes from 0 (hidden) to 1. */
-export function drawHelper(ctx, look, x, deskTop, out, bob) {
-  const height = Math.round(7 * out);
-  if (!height) return;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(x, deskTop - 8, 5, 8);
-  ctx.clip();
-  const y = deskTop - height + bob;
-  rect(ctx, x + 1, y, 3, 2, look.hair);
-  rect(ctx, x + 1, y + 2, 3, 2, look.skin);
-  rect(ctx, x + 1, y + 2, 1, 1, "#111");
-  rect(ctx, x + 3, y + 2, 1, 1, "#111");
-  rect(ctx, x, y + 4, 5, 5, look.shirt);
-  rect(ctx, x, y + 4, 5, 1, "#e8c170");
-  ctx.restore();
+/** A subagent: smaller than a worker, in the shirt of its team and with a yellow badge. pose: {step} while walking, {slip}, {works}. */
+export function drawHelper(ctx, look, x, y, { step, slip = false, works = false }) {
+  const top = y + (works ? 1 : 0);
+  rect(ctx, x + 1, top, 3, 1, look.hair);
+  rect(ctx, x + 1, top + 1, 3, 2, look.skin);
+  for (const eye of [1, 3]) rect(ctx, x + eye, top + 1, 1, 1, "#111");
+  rect(ctx, x, y + 3, HELPER.w, 3, look.shirt);
+  rect(ctx, x + 1, y + 3, 2, 2, "#ffe14d");
+  for (const leg of [1, 3]) if (step === undefined || step % 2 === leg >> 1) rect(ctx, x + leg, y + 6, 1, 1, "#efe9fb");
+  if (slip) drawSlip(ctx, x + 4, y + 2);
+}
+
+/** The slip of paper with the part of the task that a subagent gets. */
+export function drawSlip(ctx, x, y) {
+  rect(ctx, x, y, 3, 3, "#fffaf0");
+  rect(ctx, x, y + 1, 2, 1, "#6b6478");
 }
 
 /** What somebody at the coffee machine or the plant holds. `x` and `y` are those of the person. */
@@ -256,15 +257,6 @@ export function drawCat(ctx, x, y, { step, left = false, nap = false, tail = fal
   part(5, head + 1, 5, 2, FUR);
   part(6, head + 3, 4, 1, MUZZLE);
   for (const eye of [6, 9]) part(eye, head + 2, 1, 1, nap ? STRIPE : "#1a1423");
-}
-
-const DIGITS = {
-  0: [7, 5, 5, 5, 7], 1: [2, 6, 2, 2, 7], 2: [7, 1, 7, 4, 7], 3: [7, 1, 7, 1, 7], 4: [5, 5, 7, 1, 1],
-  5: [7, 4, 7, 1, 7], 6: [7, 4, 7, 5, 7], 7: [7, 1, 1, 1, 1], 8: [7, 5, 7, 5, 7], 9: [7, 5, 7, 1, 7], "+": [0, 2, 7, 2, 0],
-};
-
-export function drawNumber(ctx, text, x, y, color) {
-  for (const [index, letter] of [...text].entries()) drawBits(ctx, DIGITS[letter], 3, x + index * 4, y, color);
 }
 
 /** A card on its way, in the colour of its board. A returned one has a red mark. */
