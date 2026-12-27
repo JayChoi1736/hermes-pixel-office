@@ -29,14 +29,14 @@ header label{display:flex;align-items:center;gap:6px;color:var(--dim);cursor:poi
 /* AI quota. The script hangs the gauges on the wall above the door, or leaves them as a row below the header. */
 #gauges{position:absolute;z-index:1}
 #gauges.row{position:static;display:flex;gap:6px;padding:4px 12px;overflow-x:auto;border-bottom:2px solid #3a2f4b;--h:34px}
-.row .gauge{flex:1 0 98px;max-width:200px}
+.row .gauge{flex:1 0 98px;min-width:max-content;max-width:200px}
 .gauge{--level:#5fce7a;display:grid;grid-template:1fr auto/1fr auto;align-items:center;gap:0 4px;width:100%;height:calc(var(--h) - 1px);
-  padding:0 4px 2px;border:0;background:#1b1328;text-align:left;font-size:clamp(11px,calc(var(--h)*.42),16px);line-height:1}
+  padding:0 4px 2px;border:0;background:#1b1328;text-align:left;font-size:var(--text);line-height:1}
 .gauge.low{--level:#ffd23f}
 .gauge.critical{--level:#ff5a4f}
 .gauge:hover{background:#2a2038}
 .gauge:focus-visible{outline-offset:-3px}
-.gauge .name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.gauge .name{white-space:nowrap}
 .gauge .left{color:var(--level);font-weight:bold}
 .gauge .bar{grid-column:1/-1;height:clamp(5px,calc(var(--h)*.26),12px);border:1px solid #6b5c86;background:#0f0a18}
 .gauge .bar i{display:block;height:100%;background:var(--level)}

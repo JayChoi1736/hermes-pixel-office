@@ -129,8 +129,8 @@ class Drawn(OfficeCase):
             looks.append({**self.state(), "now": now})
         found = [look["gauges"][0] for look in self.page(*looks)["shown"]]
         self.assertEqual([gauge["look"] for gauge in found], [f"gauge {state}" for *_, state in steps])
-        self.assertEqual([gauge["left"] for gauge in found], ["80%", "20%", "19.9%", "5%", "4.9%", "0%", "80%", "80%"])
-        self.assertTrue(found[2]["label"].startswith("Wren: 19.9% left, low. Checked "))
+        self.assertEqual([gauge["left"] for gauge in found], ["80%", "20%", "19.96%", "5%", "4.99%", "0%", "80%", "80%"])
+        self.assertTrue(found[2]["label"].startswith("Wren: 19.96% left, low. Checked "))
         self.assertEqual(found[2]["panel"][:5], ["AI quota · Wren", "Left", "19.96%", "State", "low"])
         self.assertEqual(found[2]["panel"][5:8], ["Renewed", "not known", "Checked"])
         self.assertEqual([(gauge["bar"], gauge["time"]) for gauge in found[-2:]], [("80%", False), (None, True)])
@@ -138,7 +138,7 @@ class Drawn(OfficeCase):
     def test_gauges_hang_on_the_wall_only_if_all_of_them_can_be_read_there(self):
         found = self.page({**self.state(), "signals": {"updated": 1, "old": False, "alerts": [], "gauges": []}})
         self.assertEqual(found["shown"][0]["gauges"], [])
-        self.assertEqual(found["heights"], [21, 0, 33, 0])
+        self.assertEqual(found["heights"], [21, 0, 33, 0, 33, 0])
 
 
 class Replay(OfficeCase):

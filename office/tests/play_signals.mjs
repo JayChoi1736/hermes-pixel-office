@@ -27,9 +27,11 @@ class Element {
   contains() { return false; }
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener() {}
+  getContext() { return { measureText: (text) => ({ width: 60 * text.length }) }; }
 }
 
 const places = { alerts: new Element(), gauges: new Element(), scene: new Element() };
+globalThis.getComputedStyle = () => ({ fontFamily: "monospace" });
 globalThis.document = { documentElement: {}, activeElement: null, createElement: () => new Element(), getElementById: (id) => places[id] };
 const page = await import(pathToFileURL(`${process.argv[2]}/page.js`)), signals = await import(pathToFileURL(`${process.argv[2]}/signals.js`));
 page.speak({ language: "en", text: JSON.parse(readFileSync(new URL("../lang/en.json", import.meta.url), "utf8")) });
@@ -53,5 +55,6 @@ const shown = JSON.parse(readFileSync(0, "utf8")).map((state) => {
     }),
   };
 });
-const heights = [[3, 18, 4], [3, 18, 3], [3, 60, 3], [12, 60, 3]].map(([count, y, size]) => signals.heightOnWall(count, { door: { y }, size }));
+const heights = [[3, 18, 4, 82], [3, 18, 3, 82], [3, 60, 3, 82], [12, 60, 3, 82], [3, 60, 3, 19.96], [3, 60, 3, 19.963217]].map(([count, y, size, left]) =>
+  signals.heightOnWall(Array(count).fill({ name: "Falcon", remaining_percent: left }), { door: { y }, size }));
 console.log(JSON.stringify({ shown, heights }));

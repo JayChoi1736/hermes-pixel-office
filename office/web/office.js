@@ -284,12 +284,12 @@ function largest(above) {
 }
 
 function layout() {
-  const gauges = office.signals?.gauges.length, header = $("title").parentElement;
-  $("gauges").hidden = !gauges;
+  const gauges = office.signals?.gauges ?? [], header = $("title").parentElement;
+  $("gauges").hidden = !gauges.length;
   let next = largest(Math.ceil(header.getBoundingClientRect().bottom + scrollY));
-  gaugeHeight = gauges && next.columns > 2 ? signals.heightOnWall(gauges, next) : 0;
+  gaugeHeight = gauges.length && next.columns > 2 ? signals.heightOnWall(gauges, next) : 0;
   $("gauges").classList.toggle("row", !gaugeHeight);
-  if (gauges && !gaugeHeight) next = largest(Math.ceil($("scene").getBoundingClientRect().top + scrollY));
+  if (gauges.length && !gaugeHeight) next = largest(Math.ceil($("scene").getBoundingClientRect().top + scrollY));
   if (JSON.stringify(next) === JSON.stringify(room)) return;
   const old = room, scene = $("scene");
   room = next;
