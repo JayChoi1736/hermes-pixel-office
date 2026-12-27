@@ -130,10 +130,43 @@ export function drawPerson(ctx, look, x, y, pose = {}) {
   rect(ctx, x + 1, body, 6, 5, look.shirt);
   rect(ctx, x, body + 1, 1, 3, look.skin);
   rect(ctx, x + 7, body + 1, 1, 3, look.skin);
+  if (look.workshop) drawWorkClothes(ctx, x, top, body, look.shirt);
   if (pose.hands) rect(ctx, x + 7, body + 3, 2, 1, look.skin);
   const long = walking ? pose.step % 2 : -1;
   rect(ctx, x + 2, y + 10, 1, long === 1 ? 2 : 3, "#15131f");
   rect(ctx, x + 5, y + 10, 1, long === 0 ? 2 : 3, "#15131f");
+}
+
+/** A yellow helmet, and an open orange vest with a light stripe. */
+function drawWorkClothes(ctx, x, top, body, shirt) {
+  rect(ctx, x + 2, top - 1, 4, 1, "#ffd83d");
+  rect(ctx, x + 1, top, 6, 1, "#ffd83d");
+  rect(ctx, x + 3, top - 1, 1, 2, "#fff3b0");
+  rect(ctx, x, top + 1, 8, 1, "#d9a514");
+  rect(ctx, x + 1, body, 6, 5, "#ff7a1a");
+  rect(ctx, x + 3, body, 2, 2, shirt);
+  rect(ctx, x + 1, body + 2, 6, 1, "#fff6c2");
+}
+
+/** The hammer in the right hand of the person at `x` and `y`: up, and then down for a moment. */
+export function drawHammer(ctx, look, x, y, tick) {
+  const up = tick % 8 < 5;
+  rect(ctx, x + 7, y + 6, 2, 2, look.skin);
+  if (up) {
+    rect(ctx, x + 9, y + 2, 1, 6, "#b06d30");
+    rect(ctx, x + 8, y, 4, 2, "#c9d3e0");
+  } else {
+    rect(ctx, x + 9, y + 7, 4, 1, "#b06d30");
+    rect(ctx, x + 12, y + 5, 2, 4, "#c9d3e0");
+  }
+}
+
+/** The same hammer on the way: it goes up and down close to the body, because bubbles stand on both sides of the path. */
+export function drawCarriedHammer(ctx, look, x, y, tick) {
+  const top = y + (tick % 8 < 5 ? 2 : 5);
+  rect(ctx, x + 7, top + 2, 1, 4, "#b06d30");
+  rect(ctx, x + 6, top, 3, 2, "#c9d3e0");
+  rect(ctx, x + 6, top + 3, 2, 2, look.skin);
 }
 
 /** A helper rises from behind the desk: `out` goes from 0 (hidden) to 1. */

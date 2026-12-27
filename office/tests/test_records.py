@@ -126,7 +126,7 @@ class People(OfficeCase):
         card = self.demo.card("shop", "one", "maker")
         self.demo.start(card, "maker")
         profile, helper = self.demo.helper(card, "web_search")
-        self.demo.on_profile(profile, ("INSERT INTO sessions VALUES ('deep','subagent','',?,?,NULL,?,'tool running: patch')",
+        self.demo.on_profile(profile, ("INSERT INTO sessions VALUES ('deep','subagent','',?,?,NULL,?,'tool running: patch',NULL,NULL)",
                                        (helper, self.clock(), self.clock())))
         [job] = self.state()["jobs"]
         self.assertEqual([h["activity"] for h in job["helpers"]], ["research", "write"])
@@ -175,6 +175,221 @@ class People(OfficeCase):
                                ("delegate_task: subagent running terminal (iteration 8)", "delegate"), (None, "think"),
                                ("tool running: mcp__github__get_commit", "github"), ("tool running: something_new", "tool")):
             self.assertEqual(current_activity(line), activity, line)
+
+
+class Workshop(OfficeCase):
+    settings = {"workshop": {"lead": ["bench-7001"]}}
+
+    def mark(self, profile="lead"):
+        return [job.get("workshop") for job in self.state()["jobs"] if job["profile"] == profile]
+
+    def test_a_chat_in_a_listed_place_or_a_thread_there_is_marked(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.assertEqual(self.mark(), ["talking"])
+        self.demo.end_session("lead", "bench")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        self.assertEqual(self.mark(), ["talking"])
+
+    def test_other_places_other_bots_and_cards_are_not_marked(self):
+        self.demo.chat("lead", "discord", "cafe", place="cafe-7002")
+        self.demo.chat("lead", "discord", "thread", place="thread-2", parent="cafe-7002")
+        self.demo.tool("lead", "cafe", "patch")
+        self.demo.chat("checker", "discord", "bench", place="bench-7001")
+        card = self.demo.card("shop", "one", "lead")
+        self.demo.start(card, "lead")
+        self.demo.work(card, "patch")
+        self.assertEqual((self.mark(), self.mark("checker")), ([None, None], [None]))
+
+    def test_one_listed_chat_of_two_marks_the_seat_and_only_its_tools_count(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.clock.sleep(1)
+        self.demo.chat("lead", "discord", "cafe", place="cafe-7002")
+        self.demo.tool("lead", "cafe", "patch")
+        self.assertEqual(self.mark(), ["talking"])
+        self.demo.tool("lead", "bench", "patch")
+        self.clock.sleep(1)
+        self.demo.tool("lead", "cafe", "read_file")
+        self.assertEqual(self.mark(), ["changing"])
+
+    def test_of_several_listed_chats_the_newest_record_decides(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        def then(record, *values):
+            self.clock.sleep(1)
+            record("lead", *values)
+            return self.mark()
+        def says(session, role):
+            self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, timestamp) VALUES (?,?,?)", (session, role, self.clock())))
+        self.assertEqual(then(self.demo.tool, "bench", "patch"), ["changing"])
+        self.assertEqual(then(self.demo.call, "thread", "terminal"), ["talking"], "a newer command runs")
+        self.assertEqual(then(self.demo.tool, "thread", "terminal"), ["talking"], "and is done")
+        self.assertEqual(then(self.demo.call, "bench", "skill_manage"), ["changing"], "a change after an older command")
+        self.assertEqual(then(self.demo.tool, "bench", "skill_manage"), ["changing"])
+        self.assertEqual(then(self.demo.tool, "thread", ""), ["talking"], "a newer status line without a tool")
+        self.assertEqual(then(self.demo.call, "bench", "write_file"), ["changing"])
+        self.assertEqual(then(lambda _: says("thread", "user")), ["talking"], "a newer question")
+        self.assertEqual(then(self.demo.tool, "bench", "write_file"), ["changing"])
+        self.assertEqual(then(lambda _: says("thread", "assistant")), ["talking"], "a newer answer")
+        self.assertEqual(then(self.demo.call, "thread", "read_file"), ["talking"])
+        self.assertEqual(then(self.demo.call, "bench", "patch"), ["changing"])
+
+    def test_of_three_listed_chats_only_the_newest_counts_and_other_places_never(self):
+        for session, place, parent in (("bench", "bench-7001", None), ("one", "thread-1", "bench-7001"),
+                                       ("two", "thread-2", "bench-7001"), ("cafe", "cafe-7002", None)):
+            self.demo.chat("lead", "discord", session, place=place, parent=parent)
+        seen = []
+        for session, tool in (("one", "patch"), ("two", "discord_admin"), ("bench", "terminal"), ("cafe", "patch"),
+                              ("two", "read_file"), ("one", "cronjob_manage"), ("cafe", "terminal")):
+            self.clock.sleep(1)
+            self.demo.tool("lead", session, tool)
+            seen += self.mark()
+        self.assertEqual(seen, ["changing", "changing", "talking", "talking", "talking", "changing", "changing"])
+
+    def test_at_the_same_moment_the_message_that_was_saved_later_decides(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        seen = []
+        for session, tool in (("bench", "patch"), ("thread", "terminal"), ("bench", "patch"), ("thread", "patch"), ("bench", "terminal")):
+            self.demo.tool("lead", session, tool)
+            seen += self.mark()
+        self.assertEqual(seen, ["changing", "talking", "changing", "changing", "talking"])
+
+    def test_a_listed_chat_that_has_ended_does_not_hold_the_hammer(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        self.demo.tool("lead", "thread", "terminal")
+        self.clock.sleep(1)
+        self.demo.tool("lead", "bench", "patch")
+        self.assertEqual(self.mark(), ["changing"])
+        self.demo.end_session("lead", "bench")
+        self.assertEqual(self.mark(), ["talking"])
+
+    def test_a_change_that_is_over_does_not_come_back_when_the_newer_chat_ends_or_goes_quiet(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.tool("lead", "bench", "patch")
+        def a_helper_keeps_the_channel_chat_counting():
+            self.demo.on_profile("lead", ("INSERT OR REPLACE INTO sessions VALUES ('help','subagent','','bench',?,NULL,?,'tool running: terminal',NULL,NULL)",
+                                          (self.clock(), self.clock() + 301)))
+        for number, leave in enumerate((lambda: self.demo.end_session("lead", "one"), lambda: self.clock.sleep(301)), 1):
+            name = "one" if number == 1 else "two"
+            self.clock.sleep(1)
+            self.demo.chat("lead", "discord", name, place=f"thread-{number}", parent="bench-7001")
+            self.demo.tool("lead", name, "terminal")
+            a_helper_keeps_the_channel_chat_counting()
+            self.assertEqual(self.mark(), ["talking"])
+            leave()
+            self.assertEqual(self.mark(), ["talking"], f"the thread has {'ended' if number == 1 else 'gone quiet'}")
+        self.demo.call("lead", "bench", "patch")
+        self.assertEqual(self.mark(), ["changing"], "a new change")
+
+    def test_only_the_tools_that_are_there_to_change_something_count(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        for tool, mark in (("write_file", "changing"), ("terminal", "talking"), ("patch", "changing"), ("execute_code", "talking"),
+                           ("skill_manage", "changing"), ("read_file", "talking"), ("cronjob_manage", "changing"),
+                           ("discord", "talking"), ("discord_admin", "changing")):
+            self.demo.tool("lead", "bench", tool)
+            self.assertEqual(self.mark(), [mark], tool)
+        self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('bench','assistant','done',?)",
+                                      (self.clock(),)))
+        self.assertEqual(self.mark(), ["talking"])
+
+    def test_the_tool_that_runs_now_counts_before_its_result(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        for tool, mark in (("patch", "changing"), ("terminal", "talking"), ("write_file", "changing"), ("read_file", "talking")):
+            self.clock.sleep(1)
+            self.demo.call("lead", "bench", tool)
+            self.assertEqual(self.mark(), [mark], f"{tool} runs")
+            self.clock.sleep(1)
+            self.demo.tool("lead", "bench", tool)
+            self.assertEqual(self.mark(), [mark], f"{tool} is done")
+
+    def test_several_calls_of_one_answer_count_one_after_the_other(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.call("lead", "bench", "terminal", "patch", "execute_code")
+        seen = self.mark()
+        for tool in ("terminal", "patch", "execute_code"):
+            self.demo.tool("lead", "bench", tool)
+            seen += self.mark()
+        self.assertEqual(seen, ["talking", "changing", "talking", "talking"])
+
+    def test_a_status_line_counts_when_it_is_newer_than_the_messages(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        def status(line):
+            self.clock.sleep(1)
+            self.demo.on_profile("lead", ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id='bench'",
+                                          (self.clock(), line)))
+            return self.mark()
+        self.assertEqual(status("tool running: patch"), ["changing"])
+        self.demo.tool("lead", "bench", "patch")
+        self.assertEqual(self.mark(), ["changing"])
+        self.assertEqual(status("receiving stream response"), ["talking"])
+        self.assertEqual(status("tool running: terminal"), ["talking"])
+        self.assertEqual(status("terminal command running (30s elapsed)"), ["talking"])
+        for line, mark in (("terminal command running (30s elapsed)", "talking"), ("receiving stream response", "talking"),
+                           ("executing tool: patch", "changing"), ("sequential tool running (30s): tool_call", "changing"),
+                           ("tool completed: read_file (0.1s)", "changing")):
+            self.clock.sleep(1)
+            self.demo.call("lead", "bench", "patch")
+            self.assertEqual((self.mark(), status(line)), (["changing"], [mark]), line)
+        self.clock.sleep(1)
+        self.demo.call("lead", "bench", "patch")
+        self.assertEqual(self.mark(), ["changing"], "a newer call counts again")
+
+    def test_a_status_line_that_names_no_tool_is_not_the_newest_record_of_several_chats(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        def status(session, line):
+            self.clock.sleep(1)
+            self.demo.on_profile("lead", ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id=?",
+                                          (self.clock(), line, session)))
+            return self.mark()
+        self.demo.tool("lead", "bench", "patch")
+        self.clock.sleep(1)
+        self.demo.call("lead", "thread", "terminal")
+        self.assertEqual(self.mark(), ["talking"])
+        for line in ("tool completed: patch (2.0s)", "tool running: tool_call", "sequential tool running (60s): tool_call"):
+            self.assertEqual(status("bench", line), ["talking"], f"the patch is over: {line}")
+        self.clock.sleep(1)
+        self.demo.call("lead", "bench", "patch")
+        self.assertEqual(self.mark(), ["changing"])
+        for line in ("tool completed: terminal (1.0s)", "tool running: tool_call", "sequential tool running (60s): tool_call"):
+            self.assertEqual(status("thread", line), ["changing"], f"the patch runs: {line}")
+        self.assertEqual(status("thread", "tool running: terminal"), ["talking"], "a line that names a tool is a record")
+
+    def test_a_tool_behind_the_wrapper_counts_and_odd_calls_do_not(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        def ask(calls):
+            self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, timestamp, tool_calls) VALUES ('bench','assistant',?,?)",
+                                          (self.clock(), calls)))
+            return self.mark()
+        def wrapped(arguments):
+            return json.dumps([{"id": "one", "function": {"name": "tool_call", "arguments": arguments}}])
+        self.assertEqual(ask(wrapped('{"calls": [{"name": "cronjob_manage", "arguments": {}}]}')), ["changing"])
+        self.assertEqual(ask(wrapped('{"calls": [{"name": "browser_vault", "arguments": {"name": "patch"}}]}')), ["talking"])
+        for calls in (wrapped("patch"), wrapped("[]"), "patch", "", None, "{}", "[]", "[1, null]", '["patch"]', '[{"function": "patch"}]'):
+            self.assertEqual(ask(calls), ["talking"], calls)
+
+    def test_a_new_question_ends_a_call_that_never_got_a_result(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.call("lead", "bench", "patch")
+        self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, timestamp) VALUES ('bench','user',?)", (self.clock(),)))
+        self.assertEqual(self.mark(), ["talking"])
+
+    def test_a_chat_that_has_gone_quiet_is_not_marked(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.clock.sleep(200)
+        self.demo.chat("lead", "discord", "cafe", place="cafe-7002")
+        self.assertEqual(self.mark(), ["talking"])
+        self.clock.sleep(101)
+        self.assertEqual(self.mark(), [None])
+
+    def test_the_state_has_no_chat_id_and_without_the_setting_no_mark(self):
+        self.demo.chat("lead", "discord", "talk", place="thread-1", parent="bench-7001")
+        marked, plain = self.state(), Records(self.configure(), self.clock).state()
+        self.assertNotIn("bench-7001", json.dumps(marked))
+        self.assertNotIn("thread-1", json.dumps(marked))
+        self.assertEqual(marked["jobs"][0].pop("workshop"), "talking")
+        self.assertEqual(marked, plain)
 
 
 class Questions(OfficeCase):
@@ -332,7 +547,8 @@ class Settings(OfficeCase):
         for settings, words in (({"colour": 1}, "colour"), ({"profiles": []}, "profiles"), ({"port": "8113"}, "port"), ({"language": "xx"}, "language"),
                                 ({"projects": {"shop": {"color": "red"}}}, "shop"), ({"jira_base_url": "javascript:x"}, "jira"),
                                 ({"lan": {"enabled": True}}, "hosts"), ({"lan": {"hosts": ["https://a"]}}, "hosts"),
-                                ({"ticket_pattern": "("}, "ticket_pattern"), ({"marks": {"hold": ""}}, "marks")):
+                                ({"ticket_pattern": "("}, "ticket_pattern"), ({"marks": {"hold": ""}}, "marks"),
+                                ({"workshop": {"lead": "one"}}, "workshop"), ({"workshop": {"lead": [7]}}, "workshop")):
             with self.assertRaisesRegex(ConfigError, words):
                 self.configure(**settings)
 

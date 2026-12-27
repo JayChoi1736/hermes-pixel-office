@@ -48,6 +48,7 @@
   "panel.times": "{n} times",
   "panel.who": "Who has it",
   "panel.why": "Why it is blocked",
+  "panel.workshop": "This bot is working on the agents or the chat server.",
   "run.also": "{n} more",
   "run.back": "Office",
   "run.check": "Final check",

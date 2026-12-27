@@ -29,9 +29,9 @@ CREATE TABLE task_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, 
 """
 SESSION_TABLES = """
 CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, title TEXT, parent_session_id TEXT, started_at REAL,
-  ended_at REAL, last_activity_at REAL, last_activity_description TEXT);
+  ended_at REAL, last_activity_at REAL, last_activity_description TEXT, chat_id TEXT, origin_json TEXT);
 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, tool_name TEXT,
-  timestamp REAL);
+  timestamp REAL, tool_calls TEXT, tool_call_id TEXT);
 """
 
 
@@ -156,18 +156,28 @@ class Demo:
         self.chat(profile, "kanban", session, self.get(card, "title"))
         self.sessions[card] = (profile, session)
 
-    def chat(self, profile, source, session, title=""):
+    def chat(self, profile, source, session, title="", place=None, parent=None):
+        """`place` is the channel or thread of the chat, and `parent` the channel of that thread."""
+        now, origin = self.clock(), json.dumps({"chat_id": place, "parent_chat_id": parent})
+        self.on_profile(profile, ("INSERT INTO sessions VALUES (?,?,?,NULL,?,NULL,?,'starting new turn',?,?)",
+                                  (session, source, title, now, now, place, origin)))
+
+    def call(self, profile, session, *tools):
+        """The bot asks for these tools. Each runs until `tool` writes its result."""
         now = self.clock()
-        self.on_profile(profile, ("INSERT INTO sessions VALUES (?,?,?,NULL,?,NULL,?,'starting new turn')",
-                                  (session, source, title, now, now)))
+        calls = [{"id": f"{session}-{tool}", "function": {"name": tool, "arguments": "never shown"}} for tool in tools]
+        self.on_profile(profile, ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id=?",
+                                  (now, f"executing tool: {tools[0]}", session)),
+                        ("INSERT INTO messages (session_id, role, content, timestamp, tool_calls) "
+                         "VALUES (?,'assistant','never shown',?,?)", (session, now, json.dumps(calls))))
 
     def tool(self, profile, session, tool):
         now = self.clock()
         self.on_profile(profile, ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id=?",
                                   (now, f"tool running: {tool}" if tool else "receiving stream response", session)))
         if tool:
-            self.on_profile(profile, ("INSERT INTO messages (session_id, role, content, tool_name, timestamp) "
-                                      "VALUES (?,'tool','never shown',?,?)", (session, tool, now)))
+            self.on_profile(profile, ("INSERT INTO messages (session_id, role, content, tool_name, timestamp, tool_call_id) "
+                                      "VALUES (?,'tool','never shown',?,?,?)", (session, tool, now, f"{session}-{tool}")))
 
     def work(self, card, tool):
         self.tool(*self.sessions[card], tool)
@@ -175,7 +185,7 @@ class Demo:
     def helper(self, card, tool):
         (profile, parent), now = self.sessions[card], self.clock()
         session = f"demo-helper-{next(self.numbers)}"
-        self.on_profile(profile, ("INSERT INTO sessions VALUES (?,'subagent','',?,?,NULL,?,?)",
+        self.on_profile(profile, ("INSERT INTO sessions VALUES (?,'subagent','',?,?,NULL,?,?,NULL,NULL)",
                                   (session, parent, now, now, f"tool running: {tool}")))
         return profile, session
 
@@ -426,6 +436,22 @@ def day(demo: Demo):
         yield 12
 
 
+def workshop(demo: Demo):
+    """Now and then somebody asks the lead to change the bots themselves. Yields the pauses."""
+    for number in itertools.count(1):
+        yield 15
+        session = f"demo-workshop-{number}"
+        demo.chat("lead", "discord", session, place="workshop-channel")
+        yield 6
+        for tool in ("read_file", "patch", "terminal", "skill_manage", "read_file"):
+            demo.call("lead", session, tool)
+            yield 6
+            demo.tool("lead", session, tool)
+            yield 2
+        demo.end_session("lead", session)
+        yield 60
+
+
 def main():
     parser = argparse.ArgumentParser(prog="python3 -m office.demo", description=__doc__.splitlines()[0])
     parser.add_argument("--crowd", action="store_true", help="about 20 characters and 60 cards")
@@ -444,7 +470,7 @@ def main():
         return
     print("A working day is playing. Press Ctrl-C to stop.", flush=True)
     try:
-        for pause in together(day(demo), travel(demo, market)):
+        for pause in together(day(demo), travel(demo, market), workshop(demo)):
             demo.keep_alive()
             time.sleep(pause)
     except KeyboardInterrupt:

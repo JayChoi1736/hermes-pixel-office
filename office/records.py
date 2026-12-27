@@ -38,6 +38,30 @@ ACTIVITY = {
     "delegate_task": "delegate", "vision_analyze": "look", "todo": "plan", "todo_list": "plan",
     "send_message": "message",
 }
+# Tools that are there to change something. A command may only look, and the office does not read commands.
+CHANGING = ("write_file", "patch", "skill_manage", "cronjob_manage", "discord_admin")
+# The first call of the newest answer that has no result yet. SQLite takes only tool names out of the calls, so that the
+# office never holds a command. `tool_call` is Hermes' wrapper for tools that it loads on demand.
+OPEN_CALL = """
+WITH answer AS (SELECT id, session_id, CASE WHEN json_valid(tool_calls) THEN tool_calls ELSE '[]' END AS calls
+                FROM messages WHERE session_id=? AND role='assistant' ORDER BY id DESC LIMIT 1),
+     call AS (SELECT answer.id AS answer, session_id, key, json_extract(calls, fullkey || '.id') AS id,
+                     json_extract(calls, fullkey || '.function.name') AS tool,
+                     json_extract(calls, fullkey || '.function.arguments') AS arguments
+              FROM answer, json_each(answer.calls))
+SELECT tool, CASE WHEN tool='tool_call' AND json_valid(arguments) THEN json_extract(arguments, '$.calls[0].name') END AS inner
+FROM call WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id=call.session_id AND m.id > answer
+                            AND m.role='tool' AND m.tool_call_id=call.id)
+ORDER BY key LIMIT 1"""
+# Every chat of a bot in the places of `workshop` and in threads there, also those that have ended, each with its status
+# line and its newest message.
+LISTED = """
+SELECT s.id, coalesce(s.last_activity_description, '') AS status, coalesce(s.last_activity_at, 0) AS status_at,
+       coalesce(s.started_at, 0) AS started_at, coalesce(m.id, 0) AS message_id, coalesce(m.timestamp, 0) AS message_at,
+       m.role, m.tool_name
+FROM sessions s LEFT JOIN messages m ON m.id = (SELECT max(id) FROM messages WHERE session_id = s.id)
+WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent') AND (s.chat_id IN ({places})
+      OR (json_valid(s.origin_json) AND json_extract(s.origin_json, '$.parent_chat_id') IN ({places})))"""
 ACTIVITY_PREFIX = (("web_", "research"), ("browser", "research"), ("kanban_", "card"), ("mcp__github__", "github"))
 TOOL_RUNNING = re.compile(r"(?:tool running|executing tool|sequential tool running \(\d+s\)|"
                           r"executing \d+ tools concurrently|concurrent tools running \(\d+s, \d+ remaining): ([\w-]+)")
@@ -74,15 +98,19 @@ def activity_of(tool):
     return ACTIVITY.get(tool) or next((name for prefix, name in ACTIVITY_PREFIX if tool.startswith(prefix)), "tool")
 
 
-def current_activity(description):
-    """The activity behind Hermes' own status line of a session. Only the tool name is looked at."""
+def running_tool(description):
+    """The tool in Hermes' own status line of a session, or nothing."""
     description = description or ""
     if description.startswith("delegate_task"):
-        return "delegate"
+        return "delegate_task"
     if description.startswith("terminal command running"):
-        return "run"
+        return "terminal"
     found = TOOL_RUNNING.match(description)
-    return activity_of(found.group(1) if found else "")
+    return found.group(1) if found else ""
+
+
+def current_activity(description):
+    return activity_of(running_tool(description))
 
 
 def payload_of(row):
@@ -402,10 +430,51 @@ class Records:
             if job:
                 job["helpers"].append({"id": row["id"], "since": row["started_at"],
                                        "activity": current_activity(row["last_activity_description"])})
-        return list(jobs.values()) + self._one_seat(profile, list(chats.values()))
+        mark = self._workshop_mark(db, self.config.workshop.get(profile), chats)
+        return list(jobs.values()) + self._one_seat(profile, list(chats.values()), mark)
+
+    def _workshop_mark(self, db, places, chats):
+        """What the chats in these places, and in threads there, say about the bot: nothing while none of them counts,
+        "changing" while the newest record of them all is a tool that is there to change something and its chat still
+        counts, else "talking". The record of a chat that has ended or gone quiet stays the newest until another one is
+        newer, so that a change which is over does not come back. Of two records from the same moment the one with the
+        later message is the newer."""
+        if not places or not chats:
+            return ""
+        listed = db.execute(LISTED.format(places=",".join("?" * len(places))), [*places, *places]).fetchall()
+        if not any(row["id"] in chats for row in listed):
+            return ""
+
+        def saved_at(row):
+            return max(row["status_at"], row["started_at"]) if self._status_decides(row) else row["message_at"]
+
+        newest = max(listed, key=lambda row: (saved_at(row), row["message_id"], row["id"] in chats))
+        still_counts = newest["id"] in chats
+        return "changing" if still_counts and self._tool_in_use(db, newest) in CHANGING else "talking"
 
     @staticmethod
-    def _one_seat(profile, chats):
+    def _status_decides(chat):
+        """Whether the status line of this row of LISTED is its newest record. Hermes saves the line only once a minute,
+        so it counts only when it is newer than the messages. Two lines never count, because they do not say what runs
+        now: after "tool completed" the next call may have started, and the wrapper `tool_call` hides the name."""
+        newer = not chat["message_id"] or chat["status_at"] > chat["message_at"]
+        return newer and running_tool(chat["status"]) != "tool_call" and not chat["status"].startswith("tool completed")
+
+    @staticmethod
+    def _tool_in_use(db, chat):
+        """The tool that runs now in this row of LISTED, or that ran last if the bot has done nothing since. Hermes saves
+        each call before the tool starts and each result when it ends. A status line that decides also ends a tool,
+        because the bot reads or writes an answer."""
+        if Records._status_decides(chat):
+            return running_tool(chat["status"])
+        if chat["role"] in ("assistant", "tool"):
+            call = db.execute(OPEN_CALL, (chat["id"],)).fetchone()
+            if call:
+                return call["inner"] or call["tool"]
+        return chat["tool_name"] if chat["role"] == "tool" else ""
+
+    @staticmethod
+    def _one_seat(profile, chats, workshop):
         """All chats of a bot as one job that shows what the liveliest of them does."""
         if not chats:
             return []
@@ -413,7 +482,8 @@ class Records:
         same = len({chat["source"] for chat in chats}) == 1
         return [{**chats[0], "id": f"chat:{profile}", "source": chats[0]["source"] if same else "other",
                  "since": min(chat["since"] for chat in chats), "helpers": [h for chat in chats for h in chat["helpers"]],
-                 "chats": [{key: chat[key] for key in ("source", "session", "activity", "since")} for chat in chats]}]
+                 "chats": [{key: chat[key] for key in ("source", "session", "activity", "since")} for chat in chats],
+                 **({"workshop": workshop} if workshop else {})}]
 
     def _job(self, profile, row, now, run=None):
         active = (row["last_activity_at"] or row["started_at"]) if row else run["since"]
