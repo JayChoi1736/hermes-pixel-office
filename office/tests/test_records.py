@@ -212,7 +212,6 @@ class Workshop(OfficeCase):
         self.assertEqual(self.mark(), ["changing"])
 
     def test_of_several_listed_chats_the_newest_record_decides(self):
-        """A change that is done in one chat does not outlast a newer command or answer in another one."""
         self.demo.chat("lead", "discord", "bench", place="bench-7001")
         self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
         def then(record, *values):
@@ -268,14 +267,15 @@ class Workshop(OfficeCase):
     def test_a_change_that_is_over_does_not_come_back_when_the_newer_chat_ends_or_goes_quiet(self):
         self.demo.chat("lead", "discord", "bench", place="bench-7001")
         self.demo.tool("lead", "bench", "patch")
+        def a_helper_keeps_the_channel_chat_counting():
+            self.demo.on_profile("lead", ("INSERT OR REPLACE INTO sessions VALUES ('help','subagent','','bench',?,NULL,?,'tool running: terminal',NULL,NULL)",
+                                          (self.clock(), self.clock() + 301)))
         for number, leave in enumerate((lambda: self.demo.end_session("lead", "one"), lambda: self.clock.sleep(301)), 1):
             name = "one" if number == 1 else "two"
             self.clock.sleep(1)
             self.demo.chat("lead", "discord", name, place=f"thread-{number}", parent="bench-7001")
             self.demo.tool("lead", name, "terminal")
-            # The channel chat still counts, because its helper goes on.
-            self.demo.on_profile("lead", ("INSERT OR REPLACE INTO sessions VALUES ('help','subagent','','bench',?,NULL,?,'tool running: terminal',NULL,NULL)",
-                                          (self.clock(), self.clock() + 301)))
+            a_helper_keeps_the_channel_chat_counting()
             self.assertEqual(self.mark(), ["talking"])
             leave()
             self.assertEqual(self.mark(), ["talking"], f"the thread has {'ended' if number == 1 else 'gone quiet'}")

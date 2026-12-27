@@ -54,11 +54,11 @@ FROM call WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id=call.ses
                             AND m.role='tool' AND m.tool_call_id=call.id)
 ORDER BY key LIMIT 1"""
 # Every chat of a bot in the places of `workshop` and in threads there, also those that have ended, each with its status
-# line, its newest message, and `newest`, the time of the later of the two.
+# line, its newest message, and `newest_at`, the time of the later of the two.
 LISTED = """
 SELECT s.id, coalesce(s.last_activity_description, '') AS status, coalesce(s.last_activity_at, 0) AS status_at,
        coalesce(m.id, 0) AS message_id, coalesce(m.timestamp, 0) AS message_at, m.role, m.tool_name,
-       max(coalesce(s.last_activity_at, s.started_at, 0), coalesce(m.timestamp, 0)) AS newest
+       max(coalesce(s.last_activity_at, s.started_at, 0), coalesce(m.timestamp, 0)) AS newest_at
 FROM sessions s LEFT JOIN messages m ON m.id = (SELECT max(id) FROM messages WHERE session_id = s.id)
 WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent') AND (s.chat_id IN ({places})
       OR (json_valid(s.origin_json) AND json_extract(s.origin_json, '$.parent_chat_id') IN ({places})))"""
@@ -435,16 +435,18 @@ class Records:
 
     def _workshop_mark(self, db, places, chats):
         """What the chats in these places, and in threads there, say about the bot: nothing while none of them counts,
-        "changing" while the newest record of them all is a tool that is there to change something, else "talking".
-        A chat that has ended or gone quiet keeps the newest record until another one is newer, so that a change which
-        is over does not come back. Of two records from the same moment the one with the later message is the newer."""
+        "changing" while the newest record of them all is a tool that is there to change something and its chat still
+        counts, else "talking". The record of a chat that has ended or gone quiet stays the newest until another one is
+        newer, so that a change which is over does not come back. Of two records from the same moment the one with the
+        later message is the newer."""
         if not places or not chats:
             return ""
         listed = db.execute(LISTED.format(places=",".join("?" * len(places))), [*places, *places]).fetchall()
         if not any(row["id"] in chats for row in listed):
             return ""
-        last = max(listed, key=lambda row: (row["newest"], row["message_id"], row["id"] in chats))
-        return "changing" if last["id"] in chats and self._tool_in_use(db, last) in CHANGING else "talking"
+        newest = max(listed, key=lambda row: (row["newest_at"], row["message_id"], row["id"] in chats))
+        still_counts = newest["id"] in chats
+        return "changing" if still_counts and self._tool_in_use(db, newest) in CHANGING else "talking"
 
     @staticmethod
     def _tool_in_use(db, chat):
