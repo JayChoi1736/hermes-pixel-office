@@ -23,6 +23,7 @@
   <canvas id="room" aria-hidden="true"></canvas>
   <section id="wall"></section>
   <section id="lines" hidden></section>
+  <button id="meet" type="button" hidden></button>
   <button id="lead" type="button" hidden></button>
   <div id="teams"></div>
   <canvas id="moving" aria-hidden="true"></canvas>
@@ -37,6 +38,24 @@
   </header>
   <div id="field"><div></div></div>
   <ul id="legend"></ul>
+</dialog>
+<dialog id="meeting" aria-labelledby="meeting-title">
+  <header>
+    <h2 id="meeting-title"></h2>
+    <nav id="tabs"></nav>
+    <button id="leave" type="button"></button>
+  </header>
+  <div id="inside">
+    <section id="front">
+      <div id="host"></div>
+      <div id="board">
+        <button id="topic" type="button"></button>
+        <p><span id="project"></span> <span id="lasts"></span></p>
+        <p id="result"></p>
+      </div>
+    </section>
+    <div id="guests"></div>
+  </div>
 </dialog>
 <dialog id="panel" aria-labelledby="panel-title">
   <article>

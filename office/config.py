@@ -43,10 +43,12 @@ class Runs:
 @dataclass(frozen=True)
 class Meetings:
     """How the card comments start that open and close a meeting, how the line with a conclusion starts, the channel with
-    the meetings that have no card, and which profile each id in `participants=` is."""
+    the meetings that have no card, and which profile each id in `participants=` is. The first three `conclusions` are green,
+    red and yellow on the page."""
     start: str = ""
     result: str = ""
     conclusion: str = ""
+    conclusions: tuple = ()
     channel: str = ""
     participants: dict = field(default_factory=dict)
 

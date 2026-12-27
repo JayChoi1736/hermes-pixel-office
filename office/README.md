@@ -63,6 +63,8 @@ The plugin in the root of this repository also uses port 8113. Set another `port
 - When a card has an open question for you, the lead bot stands by the door with the number of questions.
 - With [alerts and quota](#alerts-and-quota) set, a button with "!" in the header counts the open problems, and gauges above
   the door show how much AI quota is left. On a narrow page the gauges are a row below the header.
+- When the bots [meet](#meetings), one person of each leaves through the door on the left, and a lit sign hangs there until they
+  are back. Select the sign to go to the meeting room.
 - A bot without work sometimes gets coffee, chats at the water cooler, waters the plant, or takes a nap. New work brings
   it back to its desk at once. An office cat walks around and likes the keyboards of working bots.
 
@@ -146,7 +148,7 @@ While a file is half written, the office uses its last complete version.
 ## Read meetings, alerts, and past hand-offs
 
 The server can read three more things. Each is off until you set it, and `/state` then has one more entry. The page draws
-the past hand-offs, the alerts, and the quota so far.
+all of them.
 
 ### Meetings
 
@@ -157,11 +159,19 @@ Set `meetings` in `office/config.json`:
 | `start` | How the card comment starts that opens a meeting. It also holds `thread_id=<id>` and `participants=<id>,<id>`. |
 | `result` | How the later comment starts that ends the meeting. The rest of its first line is the result. |
 | `conclusion` | How the line starts in which a bot says its conclusion |
+| `conclusions` | At most three conclusions, for a green, a red, and a yellow bubble. Any other conclusion is blue. |
 | `channel` | Id of a channel in which every thread is a meeting, also without a card |
 | `participants` | The ids that stand in `participants=`, each with its profile. Unknown ids are left out. |
 
 `start` and `result` belong together. You can use `channel` without them.
 
+- The sign shows the number of meetings if there are several. The room lies to the left of the office: a table with the participants,
+  and a board with the topic, the project, and the time. In a card meeting the `lead` stands at the board. "Office", Esc, or the
+  back button of the browser leads back, and the office goes on in the meantime.
+- Whoever has not spoken yet has a thinking bubble. A bubble shows the first sentence and the conclusion of the latest
+  statement. Select it to read all that this bot said, with the times.
+- A bot at work sends one more person, so no card is left alone. When the meeting is over, its result is on the board for
+  10 seconds before everybody comes back. The room stays open until you leave it.
 - A statement is a finished answer that a bot gave in the thread of the meeting. Posts of people and scripts are not shown.
 - `meetings` in `/state` has the card, the start, the end, the result, the participants, and one line per statement: its first
   plain sentence, in at most 80 characters, and its conclusion. `/statement?meeting=<id>&id=<id>` returns the full text.
@@ -264,7 +274,7 @@ Every setting is optional. `--config FILE` selects another file, and relative fo
 | `marks` | see `config.example.json` | How a comment starts when it is a question, a decision, a hold, or a reason |
 | `runs` | off | `prefix`, `folder`, and `names` (run to display name) of [runs](#follow-a-run-of-cards) |
 | `workshop` | off | Profile to a list of chat ids in which you work on the bots themselves |
-| `meetings` | off | `start`, `result`, `conclusion`, `channel`, and `participants` of [meetings](#meetings) |
+| `meetings` | off | `start`, `result`, `conclusion`, `conclusions`, `channel`, and `participants` of [meetings](#meetings) |
 | `signals` | off | File with [alerts and quota](#alerts-and-quota) |
 | `replay` | `false` | Whether `/state` has the [past hand-offs](#past-hand-offs) |
 | `lan` | off | `enabled`, `port` (`8114`), and `hosts` of the phone page |
@@ -304,6 +314,6 @@ python3 -m unittest discover -s office/tests -t .
 
 Three groups of tests need Node and are skipped without it. One checks on the lines and maps of many invented runs that no
 station, train, or text overlaps another and that no track suggests a link that is not there. Another plays hand-offs to
-the lines and checks how the trains move. The third plays them, and subagents that come and go, to the whole office page.
+the lines and checks how the trains move. The third plays them, subagents that come and go, and meetings to the whole office page.
 
 To see the same idle life twice, add a seed to the address, for example http://127.0.0.1:8113/?seed=7.

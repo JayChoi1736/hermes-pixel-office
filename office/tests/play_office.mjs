@@ -1,7 +1,7 @@
 // Plays states of the office to the whole page without a browser, on a clock of its own. For each step it prints the captions,
 // what somebody did with a file, the new lines of the log, the button for missed hand-offs, and what must never happen.
 // test_handoffs.py starts it if this computer has Node: play_office.mjs <copy of office/web that exports its inside> < steps
-// A step is {state, seconds, press, hidden}. The storage of the browser goes in and out, so that the next page can have it.
+// A step is {state, seconds, press, hidden, open}, where `open` is the address after the #. The storage of the browser goes in and out, so that the next page can have it.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -39,7 +39,12 @@ class Element {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   contains() { return false; }
   setAttribute() {}
-  close() {}
+  showModal() { this.open = true; }
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.listeners.close?.();
+  }
   addEventListener(name, listener) { this.listeners[name] = listener; }
   getContext() { return new Proxy({ fillRect(x, y, w, h) { if (this.fillStyle === "#ffe14d" && w === 2 && h === 2) badges++; },
     drawImage() { badges = 0; }, measureText(text) { return { width: text.length * parseFloat(this.font.split(" ")[1]) * 0.6 }; } }, { get: (target, name) => target[name] ?? (() => {}) }); }
@@ -55,7 +60,8 @@ const byId = new Map(), page = new Element();
 let next = null, frame = null, now = 1000;
 Object.assign(globalThis, {
   matchMedia: () => ({ matches: reduced }), getComputedStyle: () => ({}), addEventListener() {}, setTimeout: () => 0, clearTimeout() {},
-  innerWidth: width, innerHeight: 700, scrollY: 0, location: { search: "?seed=1", hash: "" },
+  innerWidth: width, innerHeight: 700, scrollY: 0, location: { search: "?seed=1", hash: "", pathname: "/" },
+  history: { replaceState: () => (location.hash = "") },
   requestAnimationFrame: (step) => (frame = step),
   localStorage: { getItem: (key) => storage[key] ?? null, setItem: (key, value) => (storage[key] = value) },
   document: Object.assign(page, {
@@ -63,7 +69,7 @@ Object.assign(globalThis, {
     getElementById: (id) => byId.get(id) ?? byId.set(id, new Element()).get(id),
   }),
   fetch: async (path) => ({ ok: true, json: async () => (path === "text"
-    ? { title: "", language: "en", text: JSON.parse(readFileSync(new URL("../lang/en.json", import.meta.url), "utf8")) } : next) }),
+    ? { title: "", language: "en", conclusions: ["yes", "no", "owner decides"], text: JSON.parse(readFileSync(new URL("../lang/en.json", import.meta.url), "utf8")) } : next) }),
 });
 const settled = () => new Promise((done) => setImmediate(done));
 
@@ -71,6 +77,7 @@ next = steps[0].state;
 storage["pixel-office-idle-life"] = "off";
 const { inside } = await import(new URL("office.js", pathToFileURL(`${process.argv[2]}/`)));
 const { FURNITURE_W, HELPER } = await import(new URL("scene.js", pathToFileURL(`${process.argv[2]}/`)));
+const { readAddress } = await import(new URL("meetings.js", pathToFileURL(`${process.argv[2]}/`)));
 const { positionOf } = await import(new URL("helpers.js", pathToFileURL(`${process.argv[2]}/`)));
 while (!frame) await settled();
 
@@ -83,7 +90,7 @@ function helpersOn({ people, room, spotOf }, wrong) {
   if (badges + behind !== all) wrong.add(`${badges} drawn subagents +${behind} instead of ${all}`);
   const seats = new Map(document.getElementById("teams").children.flatMap((team) => team.children[2].children).map((seat) => [seat.dataset.key, seat]));
   const found = {};
-  for (const person of people.filter(({ job, leaving, seat }) => job && !leaving && seat !== undefined)) {
+  for (const person of people.filter(({ job, leaving, meeting, seat }) => job && !leaving && !meeting && seat !== undefined)) {
     const [worker, , places] = seats.get(person.key).children, labels = places.children.filter(({ className }) => className === "helper");
     const more = places.children.find(({ className }) => className === "others")?.textContent ?? "", live = person.job.helpers.length;
     if (labels.length > 3 || labels.length + Number(more) !== live) wrong.add(`${labels.length} subagents ${more} instead of ${live}`);
@@ -101,6 +108,25 @@ function helpersOn({ people, room, spotOf }, wrong) {
   return found;
 }
 
+/** Whoever waits for the others in front of the door stands beside them, and nobody is taken from a card. */
+function guestsOn({ people, moves, room }, wrong) {
+  const waiting = people.filter((person) => person.meeting && person.place === "moving" && ![...moves].some((move) => move.person === person));
+  for (const [index, person] of waiting.entries()) {
+    if (person.x < 0 || person.x + 8 > 38) wrong.add(`${nameOf(person)} waits at ${person.x}`);
+    if (waiting.slice(index + 1).some((other) => Math.abs(other.x - person.x) < 8)) wrong.add(`${nameOf(person)} waits in somebody else`);
+  }
+  if (people.some(({ meeting, job }) => meeting && job?.card)) wrong.add("somebody left a card for a meeting");
+  return waiting.length;
+}
+
+function roomOf() {
+  if (!document.getElementById("meeting").open) return null;
+  const text = (id) => document.getElementById(id).textContent, guests = document.getElementById("guests").children;
+  return { topic: text("topic"), project: text("project"), lasts: text("lasts"), result: document.getElementById("result").hidden ? "" : text("result"),
+    host: document.getElementById("host").children.length, tabs: document.getElementById("tabs").hidden ? 0 : document.getElementById("tabs").children.length,
+    guests: guests.map((guest) => [guest.dataset.key, guest.className.split(" ")[1], guest.children[0].className.split(" ")[1] ?? "", ...guest.children[0].children.map(({ textContent }) => textContent)]) };
+}
+
 const shown = [];
 let told = 0;
 for (const [index, step] of steps.entries()) {
@@ -115,14 +141,21 @@ for (const [index, step] of steps.entries()) {
     else inside().poll();
     await settled();
   }
+  if (step.open !== undefined) {
+    location.hash = `#${step.open}`;
+    readAddress();
+  }
   if (step.press) document.getElementById("replay").listeners.click();
   const captions = new Set(), files = [], wrong = new Set(), noteFile = (text) => files.at(-1) === text || files.push(text);
-  let scenes = 0, helpers = {}, walked = false, slips = 0;
+  let scenes = 0, helpers = {}, walked = false, slips = 0, gathered = 0;
+  const inDoor = new Set();
   for (let time = 0; time < step.seconds; time += 0.1) {
     now += 100;
     frame(now);
     for (let turn = 0; turn < 30; turn++) await null;
     helpers = helpersOn(inside(), wrong);
+    gathered = Math.max(gathered, guestsOn(inside(), wrong));
+    for (const { person } of inside().moves) if (person.x === inside().room.gate.x && person.y < inside().room.walkY && person.y > inside().room.gate.y) inDoor.add(person.profile);
     const { people, moves, room, flights, spotOf } = inside(), above = document.getElementById("captions").children;
     scenes = Math.max(scenes, above.length);
     for (const caption of above) {
@@ -158,6 +191,8 @@ for (const [index, step] of steps.entries()) {
     captions: [...captions], scenes, files, wrong: [...wrong], log: log.slice(told), button: button.hidden ? "" : button.textContent,
     desks: people.filter(({ place, job }) => job && place === "desk").map(({ job, sits }) => [job.card, sits]), tracks: tracks.length,
     moving: people.filter(({ place }) => place === "moving").length, helpers, walked, slips, areas: inside().room.areas,
+    gathered, inDoor: [...inDoor].sort(), away: people.filter(({ meeting, place }) => meeting && place === "gate").map(({ profile }) => profile).sort(),
+    sign: document.getElementById("meet").hidden ? "" : document.getElementById("meet").textContent.trim(), room: roomOf(), size: people.length,
     figures: people.reduce((sum, person) => sum + person.helpers.size, 0),
   });
   told = log.length;
