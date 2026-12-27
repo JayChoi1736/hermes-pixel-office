@@ -1,5 +1,8 @@
 import json
+import shutil
+import subprocess
 import unittest
+from pathlib import Path
 
 from office import signals
 from office.demo import dismiss, send_helpers, set_alerts, set_gauges, weather
@@ -71,6 +74,71 @@ class Signals(OfficeCase):
             found = signals.read(self.config.signals, self.clock())
             seen.append((len(found["alerts"]), found["gauges"][1]["remaining_percent"]))
         self.assertEqual(seen, [(0, 82), (1, 64), (2, 15), (1, 3), (0, 82)])
+
+
+@unittest.skipUnless(shutil.which("node"), "needs Node")
+class Drawn(OfficeCase):
+    """What the page makes of the file."""
+    settings = {"signals": "home/signals.json"}
+
+    def page(self, *states):
+        web = self.folder / "web"
+        shutil.copytree(Path(__file__).parents[1] / "web", web)
+        (web / "package.json").write_text('{"type": "module"}')
+        player = subprocess.run(["node", str(Path(__file__).with_name("play_signals.mjs")), str(web)], input=json.dumps(states),
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(player.stderr, "")
+        return json.loads(player.stdout)
+
+    def test_the_button_counts_open_alerts_and_goes_when_they_are_over(self):
+        looks = [{**self.state(), "signals": None}]
+        for names in ((), ("backup",), ("backup", "wren"), ("wren",), ()):
+            set_alerts(self.demo, *names)
+            self.clock.sleep(2)
+            looks.append(self.state())
+        shown = self.page(*looks)["shown"]
+        self.assertEqual([look["button"] for look in shown], [None, None, "! Problems: 1", "! Problems: 2", "! Problems: 1", None])
+        self.assertEqual(shown[1]["alerts"], ["Open problems", "No problem is open now."])
+        both = shown[3]["alerts"]
+        self.assertEqual(both[1:3] + both[4:6], ["Critical · Nightly copy of the recipes", "The job failed twice.",
+                                                 "Warning · Wren is running low", "15% left"])
+        self.assertTrue(both[3].startswith("Since "))
+        self.assertEqual(shown[4]["alerts"][1], "Warning · Wren is running low")
+
+    def test_an_old_or_unreadable_file_is_unknown_and_not_good_news(self):
+        looks = [self.state()]
+        set_alerts(self.demo)
+        self.clock.sleep(1201)
+        looks.append(self.state())
+        set_alerts(self.demo, "backup")
+        self.clock.sleep(1201)
+        looks.append(self.state())
+        shown = self.page(*looks)["shown"]
+        self.assertEqual({look["button"] for look in shown}, {"! Problems: unknown"})
+        self.assertEqual(shown[0]["alerts"][1:], ["The present state is unknown. The report cannot be read."])
+        self.assertTrue(shown[1]["alerts"][1].startswith("The present state is unknown. The last report is from "))
+        self.assertEqual(len(shown[1]["alerts"]), 2)
+        self.assertEqual(shown[2]["alerts"][2:4], ["Open at the last report:", "Critical · Nightly copy of the recipes"])
+
+    def test_gauges_name_their_state_at_every_limit(self):
+        now, looks = int(self.clock()), []
+        steps = ((80, 0, "good"), (20, 0, "good"), (19.96, 0, "low"), (5, 0, "low"), (4.99, 0, "critical"), (0, 0, "critical"),
+                 (80, 7 * 3600, "good"), (80, 7 * 3600 + 5, "old"))
+        for left, age, _ in steps:
+            self.demo.signals(gauges=[{"id": "wren", "name": "Wren", "remaining_percent": left, "reset_at": None, "checked_at": now - age}])
+            looks.append({**self.state(), "now": now})
+        found = [look["gauges"][0] for look in self.page(*looks)["shown"]]
+        self.assertEqual([gauge["look"] for gauge in found], [f"gauge {state}" for *_, state in steps])
+        self.assertEqual([gauge["left"] for gauge in found], ["80%", "20%", "19.96%", "5%", "4.99%", "0%", "80%", "80%"])
+        self.assertTrue(found[2]["label"].startswith("Wren: 19.96% left, low. Checked "))
+        self.assertEqual(found[2]["panel"][:5], ["AI quota · Wren", "Left", "19.96%", "State", "low"])
+        self.assertEqual(found[2]["panel"][5:8], ["Renewed", "not known", "Checked"])
+        self.assertEqual([(gauge["bar"], gauge["time"]) for gauge in found[-2:]], [("80%", False), (None, True)])
+
+    def test_gauges_hang_on_the_wall_only_if_all_of_them_can_be_read_there(self):
+        found = self.page({**self.state(), "signals": {"updated": 1, "old": False, "alerts": [], "gauges": []}})
+        self.assertEqual(found["shown"][0]["gauges"], [])
+        self.assertEqual(found["heights"], [21, 0, 33, 0, 33, 0])
 
 
 class Replay(OfficeCase):

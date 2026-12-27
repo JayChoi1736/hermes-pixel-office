@@ -24,6 +24,7 @@ class Element {
   set textContent(text) { this.children = []; this.own = String(text); }
   get firstElementChild() { return this.children[0] ?? null; }
   get lastElementChild() { return this.children.at(-1) ?? null; }
+  get parentElement() { return this.parent ?? page; }
   get nextElementSibling() { return this.parent.children[this.parent.children.indexOf(this) + 1] ?? null; }
   append(...items) { for (const item of items) if (item instanceof Element) this.insertBefore(item, null); else this.own += item; }
   after() {}
@@ -44,7 +45,7 @@ class Element {
   /** Only the columns of the wall have a place: they stand beside each other. */
   getBoundingClientRect() {
     const column = this.parent?.parent?.children.indexOf(this.parent) ?? 0;
-    return { left: this.tag === "h2" ? (40 + column * 40) * SIZE : 0, top: 0, width: 30 * SIZE, height: 0 };
+    return { left: this.tag === "h2" ? (40 + column * 40) * SIZE : 0, top: 0, bottom: 0, width: 30 * SIZE, height: 0 };
   }
 }
 

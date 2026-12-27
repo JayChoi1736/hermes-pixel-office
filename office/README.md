@@ -59,6 +59,8 @@ The plugin in the root of this repository also uses port 8113. Set another `port
   other. The other changes appear at once.
 - Hand-offs that happened while the page was closed or hidden wait behind a button, if you set [`replay`](#past-hand-offs).
 - When a card has an open question for you, the lead bot stands by the door with the number of questions.
+- With [alerts and quota](#alerts-and-quota) set, a button with "!" in the header counts the open problems, and gauges above
+  the door show how much AI quota is left. On a narrow page the gauges are a row below the header.
 - A bot without work sometimes gets coffee, chats at the water cooler, waters the plant, or takes a nap. New work brings
   it back to its desk at once. An office cat walks around and likes the keyboards of working bots.
 
@@ -142,7 +144,7 @@ While a file is half written, the office uses its last complete version.
 ## Read meetings, alerts, and past hand-offs
 
 The server can read three more things. Each is off until you set it, and `/state` then has one more entry. The page draws
-the past hand-offs, and not yet the other two.
+the past hand-offs, the alerts, and the quota so far.
 
 ### Meetings
 
@@ -197,6 +199,10 @@ Every field is needed. `signals` in `/state` has the same content. If the file i
 both lists are empty and `updated` is `null`. `old` is `true` in that case and when `updated` is more than 20 minutes ago:
 the present state is then unknown, which is not the same as no alerts. Replace the file in one step, for example with a
 rename, so that the office never sees half of it.
+
+The button in the header is there while an alert is open. It is grey and says "unknown" while `old` is `true`. A gauge is
+green from 20 percent, yellow below 20, and red below 5. A check that is more than 7 hours old is grey and shows its time.
+Select the button or a gauge to read the details.
 
 ### Past hand-offs
 
