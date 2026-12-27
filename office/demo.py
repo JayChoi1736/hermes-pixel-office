@@ -502,9 +502,11 @@ def open_talk(demo: Demo, profiles=("scout", "writer")):
 
 
 def join(demo: Demo, thread, profiles):
-    for profile in profiles:
-        demo.chat(profile, "discord", f"demo-{thread}-{profile}", place=thread, parent="meeting-channel")
-    return {"sessions": {profile: f"demo-{thread}-{profile}" for profile in profiles}}
+    number = next(demo.numbers)         # like Hermes, a session is not named after its thread
+    sessions = {profile: f"demo-meeting-{number}-{profile}" for profile in profiles}
+    for profile, session in sessions.items():
+        demo.chat(profile, "discord", session, place=thread, parent="meeting-channel")
+    return {"sessions": sessions}
 
 
 def speak(demo: Demo, meeting, profile, text=""):

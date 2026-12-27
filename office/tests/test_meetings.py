@@ -28,6 +28,19 @@ class CardMeetings(OfficeCase):
         [meeting] = self.meetings()
         return meeting
 
+    def thread(self, profile, session):
+        with closing(sqlite3.connect(self.folder / f"home/profiles/{profile}/state.db")) as db:
+            return db.execute("SELECT thread_id FROM sessions WHERE id=?", (session,)).fetchone()[0]
+
+    def test_no_place_is_anywhere_in_the_state(self):
+        meetings = [open_meeting(self.demo, self.idea), open_talk(self.demo)]
+        shown = json.dumps(self.state())
+        for meeting in meetings:
+            for profile, session in meeting["sessions"].items():
+                self.assertIn(session, shown)
+                self.assertNotIn(self.thread(profile, session), shown)
+        self.assertNotIn("meeting-channel", shown)
+
     def test_a_meeting_in_progress(self):
         begin = self.clock()
         meeting = open_meeting(self.demo, self.idea)
@@ -112,7 +125,7 @@ class CardMeetings(OfficeCase):
 
     def test_keys_and_ids_are_masked(self):
         meeting, key = open_meeting(self.demo, self.idea), "sk-" + "demo" * 6
-        thread = meeting["sessions"]["maker"].split("-", 1)[1].rsplit("-", 1)[0]
+        thread = self.thread("maker", meeting["sessions"]["maker"])
         speak(self.demo, meeting, "maker", f"<@guest-2> the key {key} is in <#{SNOWFLAKE}>, not in {thread} or meeting-channel.\nConclusion: {key}")
         self.clock.sleep(1)
         speak(self.demo, meeting, "checker", f"See {SNOWFLAKE} and <@{SNOWFLAKE}>.")
@@ -189,6 +202,22 @@ class ChannelMeetings(OfficeCase):
         self.assertEqual((shown["start"], shown["participants"], [s["gist"] for s in shown["statements"]]),
                          (self.clock(), ["writer"], ["Back again."]))
 
+    def test_two_talks_from_the_same_moment_are_told_apart(self):
+        talks = [open_talk(self.demo), open_talk(self.demo)]
+        for talk, text in zip(talks, ("First thread.", "Second thread.")):
+            speak(self.demo, talk, "writer", text)
+        state = self.state()
+        ids = {m["statements"][0]["gist"]: m["id"] for m in state["meetings"]}
+        self.assertEqual(len(set(ids.values())), 2)
+        for talk, text in zip(talks, ("First thread.", "Second thread.")):
+            [shown] = [m for m in state["meetings"] if m["id"] == ids[text]]
+            self.assertEqual(self.records.statement(shown["id"], shown["statements"][0]["id"])["text"], text)
+            marks = {chat["meeting"] for job in state["jobs"] for chat in job["chats"] if chat["session"] in talk["sessions"].values()}
+            self.assertEqual(marks, {shown["id"]})
+        self.clock.sleep(60)
+        speak(self.demo, talks[0], "scout")
+        self.assertEqual({m["id"] for m in self.meetings()}, set(ids.values()))
+
     def test_other_places_are_no_meeting_and_no_place_leaves_the_server(self):
         self.demo.chat("maker", "discord", "cafe", place="cafe-thread", parent="cafe-7002")
         self.demo.chat("maker", "discord", "alone", place="meeting-channel")
@@ -218,6 +247,14 @@ class Texts(unittest.TestCase):
                             ("Conclusion: yes", "Conclusion: yes"), ("# Only a title", "Only a title"), ("```\ncode", ""), ("", ""),
                             ("snake_case and 2*3*4 stay", "snake_case and 2*3*4 stay"), ("<b>x</b>", "<b>x</b>")):
             self.assertEqual(gist(text, "Conclusion:"), first, text)
+        for text, first in (("First line of a\nwrapped sentence. Second sentence.", "First line of a wrapped sentence."),
+                            ("> Quoted and\n> wrapped. More", "Quoted and wrapped."), ("- A **bold\n  point** here\n- Next", "A bold point here"),
+                            ("No full stop\n\nNext", "No full stop"), ("No full stop\nConclusion: yes", "No full stop"),
+                            ("It fits. The\nreasons:\n- one", "It fits."), ("Reasons:\nIt is\nsmall.", "It is small."),
+                            ("**Title**\nIt is\nsmall.", "It is small."), ("# Title\nIt is\nsmall.", "It is small."),
+                            ("One line  \nAnother line", "One line"), ("Words\n```\ncode\n```\nmore", "Words")):
+            self.assertEqual(gist(text, "Conclusion:"), first, text)
+        self.assertEqual(gist("word\n" * 40), ("word " * 40)[:79].rstrip() + "…")
         self.assertEqual(gist("word " * 40), ("word " * 40)[:79].rstrip() + "…")
         self.assertLessEqual(len(gist("a" * 5000)), 80)
 

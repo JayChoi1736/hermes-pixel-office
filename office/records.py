@@ -24,8 +24,7 @@ DONE_SECONDS = 24 * 3600       # how long a finished card stays on the wall
 ACTIVE_SECONDS = 300           # a session without a sign of life for this long is not shown as working
 HANDOFF_SECONDS = 900          # how far back a page that was in the background can catch up
 HANDOFF_ROWS = 3000            # and at most this many event rows per board, so that the read stays short
-REPLAY_SECONDS, REPLAY_ROWS = 24 * 3600, 30_000         # the same for hand-offs that somebody wants to see again
-REPLAYS = 50
+REPLAY_SECONDS, REPLAYS = 24 * 3600, 50         # how far back, and how many, hand-offs somebody can see again
 LONG = 4000                    # no real title or question is this long; the page itself shortens what it writes on a paper
 
 WAITING = ("blocked", "ready", "todo", "scheduled", "triage")   # also the order on the wall
@@ -193,7 +192,7 @@ class Records:
                 with read_only(board.path) as db:
                     part = self._board(db, board, now)
                     if self.config.replay:
-                        replay += self._replay(db, board, part["cursor"], now)
+                        replay += self._replay(db, board, now)
                     booked += self.meetings.on_board(db, board.slug, now)
             except sqlite3.Error:
                 entry["ok"] = False     # a busy or broken board looks empty until the next poll
@@ -320,9 +319,9 @@ class Records:
                 found["session"] = str(data.get("session_id") or "")
         return found
 
-    def _replay(self, db, board, cursor, now):
+    def _replay(self, db, board, now):
         """The last hand-offs of the day, each with the number of times that its card had been returned by then."""
-        found = self._handoffs(db, board, cursor - REPLAY_ROWS, now - REPLAY_SECONDS, REPLAYS)
+        found = self._handoffs(db, board, 0, now - REPLAY_SECONDS, REPLAYS)
         for item in found:
             item["returned"] = db.execute("SELECT count(*) FROM task_events WHERE task_id=? AND id <= ? AND kind='changes_requested'",
                                           (item["card"].partition("/")[2], item["event"])).fetchone()[0]

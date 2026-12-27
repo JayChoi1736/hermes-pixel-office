@@ -34,6 +34,8 @@ GIST = 80
 FENCE = re.compile(r"(?ms)^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)")
 NOT_A_SENTENCE = re.compile(r"\s*(?:#{1,6}\s|\||(?:[-*_=]\s*){3,}$)")       # a heading, a table or a rule
 TITLE = re.compile(r"\s*(\*\*|__)[^*_]*[^*_.!?。…]\1\s*$")                    # a line in bold that is no sentence
+BLOCK = re.compile(r"\s*(?:[-*+•]|-#|\d{1,2}[.)])\s")                         # a line that begins a list item
+QUOTE = re.compile(r"\s*(?:>\s?)+")
 PREFIX = re.compile(r"^(?:\s|>|(?:[-*+•]|-#|#{1,6}|\d{1,2}[.)])\s+|\[[ xX]\]\s)*")
 DECORATED = tuple(map(re.compile, (
     r"!?\[([^\]]*)\]\([^)]*\)", r"`{1,3}([^`]+)`{1,3}", r"\*{2,3}(?=\S)([^*]+)\*{2,3}", r"(?<![\w*])\*(?=\S)([^*]+)\*(?!\w)",
@@ -56,15 +58,35 @@ def plain(line):
     return " ".join(line.split())
 
 
+def paragraphs(text, conclusion):
+    """(whether it can hold a sentence, its text) for each paragraph, list item, heading and so on. As in Markdown, a
+    line goes on with the one before it. A label, a title in bold and the conclusion are paragraphs of their own."""
+    found, goes_on, quoted = [], False, False
+    for line in FENCE.sub("", text).splitlines():
+        inner = QUOTE.sub("", line, count=1) if QUOTE.match(line) else line
+        words = plain(inner)
+        concludes = bool(conclusion) and words.startswith(conclusion)
+        apart = concludes or bool(NOT_A_SENTENCE.match(inner))
+        goes_on = goes_on and not apart and not BLOCK.match(inner) and (quoted or inner is line)
+        if not words:
+            goes_on = False
+            continue
+        if goes_on:
+            found[-1][1] += " " + inner.strip()
+        else:
+            apart = apart or bool(TITLE.match(inner))
+            found.append([not apart, inner])
+        quoted = inner is not line
+        goes_on = not apart and not words.endswith((":", "：")) and not line.endswith(("  ", "\\"))
+    return found
+
+
 def gist(text, conclusion=""):
     """The first plain sentence, in at most 80 characters. Headings, labels such as "Reasons:", tables, code and the
     line with the conclusion count only if there is nothing else."""
-    lines = [(line, plain(line)) for line in FENCE.sub("", text).splitlines()]
-    lines = [(line, words) for line, words in lines if any(letter.isalnum() for letter in words)]
-    sentences = [words for line, words in lines if not NOT_A_SENTENCE.match(line) and not TITLE.match(line)
-                 and not words.endswith((":", "：")) and not (conclusion and words.startswith(conclusion))]
-    first = (sentences or [words for _, words in lines] or [""])[0]
-    first = re.split(r"(?<=[.!?。…])[\"')\]]*\s", first, maxsplit=1)[0]
+    firsts = [(fits, re.split(r"(?<=[.!?。…])[\"')\]]*\s", plain(part), maxsplit=1)[0]) for fits, part in paragraphs(text, conclusion)]
+    firsts = [(fits, words) for fits, words in firsts if any(letter.isalnum() for letter in words)]
+    first = next((words for fits, words in firsts if fits and not words.endswith((":", "："))), firsts[0][1] if firsts else "")
     return first if len(first) <= GIST else first[:GIST - 1].rstrip() + "…"
 
 

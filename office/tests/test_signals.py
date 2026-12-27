@@ -96,6 +96,15 @@ class Replay(OfficeCase):
         self.clock.sleep(24 * 3600 - 3700)
         self.assertEqual(len(self.state()["replay"]), 4)
 
+    def test_a_busy_board_does_not_push_a_handoff_out(self):
+        card = self.demo.card("shop", "kite", "maker")
+        self.demo.start(card, "maker")
+        event = self.demo.complete(card)
+        self.clock.sleep(3600)
+        self.demo.on_board("shop", ("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000) INSERT INTO task_events "
+                                    "(task_id, kind, created_at) SELECT 'busy', 'heartbeat', ? FROM n", (int(self.clock()),)))
+        self.assertEqual([h["event"] for h in self.state()["replay"]], [event])
+
     def test_at_most_the_newest_fifty_of_all_boards(self):
         events = []
         for number in range(40):

@@ -140,13 +140,13 @@ class Meetings:
 
     def _sitting(self, mine):
         """A meeting without a card. People can come back to a thread, so it starts after the last long silence there."""
-        times = sorted({(at, profile) for profile, chat in mine for at in chat["times"]}, reverse=True)
+        times = sorted({(at, profile, chat["session"]) for profile, chat in mine for at in chat["times"]}, reverse=True)
         first = last = times[0]
         for record in times:
             if first[0] - record[0] >= SILENT_SECONDS:
                 break
             first = record
-        meeting = Meeting(f"talk:{first[1]}:{int(first[0] * 1000)}", first[0], last[0] + SILENT_SECONDS)
+        meeting = Meeting(f"talk:{first[1]}:{first[2]}:{int(first[0] * 1000)}", first[0], last[0] + SILENT_SECONDS)
         for profile, chat in sorted(mine, key=lambda place: min(place[1]["times"])):
             if any(at >= first[0] for at in chat["times"]):
                 self._seat(meeting, profile, chat)
