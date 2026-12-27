@@ -26,7 +26,7 @@ CHATS = """
 SELECT s.id, coalesce(s.thread_id, s.chat_id, '') AS thread, s.started_at, coalesce(s.last_activity_at, 0) AS status_at,
        max(s.started_at, coalesce(s.last_activity_at, 0),
            coalesce((SELECT max(timestamp) FROM messages WHERE session_id = s.id), 0)) AS active
-FROM sessions s WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent', 'cron')
+FROM sessions s WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent', 'cron') AND s.started_at IS NOT NULL
   AND (s.thread_id IN ({threads})
        OR (? != '' AND json_valid(s.origin_json) AND json_extract(s.origin_json, '$.parent_chat_id') = ?))"""
 # Every place that the bot chats in. The sources left out are no chats with people.
@@ -36,7 +36,7 @@ FROM sessions WHERE coalesce(source, '') NOT IN ('kanban', 'subagent', 'cron', '
 # When a chat has a message, and whether the bot still has to go on after it.
 TIMES = """
 SELECT timestamp, max(timestamp, ?) AS at, role = 'user' AS asked, role IN ('user', 'tool') OR coalesce(finish_reason, '') = 'tool_calls' AS works
-FROM messages WHERE session_id = ? ORDER BY at, id"""
+FROM messages WHERE session_id = ? AND timestamp IS NOT NULL ORDER BY at, id"""
 # Hermes can store an answer a second time when it shortens a long chat.
 SAID = """
 SELECT min(id) AS id, timestamp, content FROM messages WHERE session_id = ? AND role = 'assistant' AND finish_reason = 'stop'

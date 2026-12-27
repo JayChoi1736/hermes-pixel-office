@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-SETTLED_NS = 2_000_000_000
+SETTLED_SECONDS = 2
 STEP_SECONDS = 600
 
 
@@ -43,8 +43,9 @@ def version_of(path):
     """Something that is different after every write to this database, or None while nobody can be sure of that.
 
     A write goes to the -wal file or to the database itself. Two writes in quick succession can leave the same time and
-    size, and a reader sees a write only a moment after it is in the file. So a file counts only when it has been left
-    alone for a while.
+    size, so a file counts only when it has been left alone for a while. Readers see a write only when its writer has
+    finished, which takes longer on a busy disk. So the version also changes 4, 8, 16 and so on seconds after a write:
+    whatever took long to finish is then seen after twice that time at the latest.
     """
     found = []
     for name in (path, f"{path}-wal"):
@@ -53,9 +54,10 @@ def version_of(path):
         except OSError:
             found.append(None)
             continue
-        if time.time_ns() - about.st_mtime_ns < SETTLED_NS:
+        age = (time.time_ns() - about.st_mtime_ns) // 1_000_000_000
+        if age < SETTLED_SECONDS:
             return None
-        found.append((about.st_ino, about.st_mtime_ns, about.st_size))
+        found.append((about.st_ino, about.st_mtime_ns, about.st_size, age.bit_length()))
     return tuple(found)
 
 

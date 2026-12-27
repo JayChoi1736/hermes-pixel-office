@@ -30,7 +30,7 @@ class KeptCase(OfficeCase):
 
     def leave_alone(self):
         """As if nobody had written to any database for some seconds."""
-        past = time.time_ns() - 10 * databases.SETTLED_NS
+        past = time.time_ns() - 20_000_000_000
         for path in self.folder.rglob("*.db*"):
             os.utime(path, ns=(past, past))
 
@@ -95,6 +95,23 @@ class Kept(KeptCase):
             os.utime(path, ns=(about.st_atime_ns, about.st_mtime_ns))
             self.assertEqual((path.stat().st_mtime_ns, path.stat().st_size), (about.st_mtime_ns, about.st_size))
             self.assertEqual(ask(), "two")
+
+    def test_a_write_that_took_long_to_finish_is_seen_after_twice_that_time(self):
+        path, databases_ = self.folder / "slow.db", Databases()
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            db.execute("CREATE TABLE word (text)")
+            db.execute("INSERT INTO word VALUES ('one')")
+            ask = lambda: databases_.ask(path, "word", lambda answers: answers.execute("SELECT text FROM word").fetchone()[0])
+            written = time.time_ns()
+            seconds = lambda age: mock.patch("time.time_ns", lambda: written + age * 1_000_000_000)
+            os.utime(path, ns=(written, written))
+            with seconds(5):
+                self.assertEqual(ask(), "one")
+            db.execute("UPDATE word SET text = 'two'")          # in the file since `written`, but readers see it only now
+            os.utime(path, ns=(written, written))
+            for age, word in ((7, "one"), (8, "two"), (10, "two")):
+                with seconds(age):
+                    self.assertEqual(ask(), word, age)
 
     def test_a_question_that_asks_for_more_gets_one_view_of_the_file(self):
         path, databases_ = self.folder / "word.db", Databases()
