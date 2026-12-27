@@ -1,0 +1,18 @@
+/* The caption bar of the guided tour. Its height never depends on the text, because the office takes its size from what is left. */
+#tour-home{position:sticky;top:0;z-index:5;height:46px}
+#tour{flex:none;display:flex;align-items:center;gap:4px 14px;height:46px;padding:0 12px;background:var(--gold);color:#1a1423}
+#tour b{flex:none;font-size:15px}
+#tour p{flex:1;min-width:0;margin:0;font-size:15px;font-weight:bold;line-height:19px;word-break:keep-all}
+#tour div{flex:none;display:flex;gap:6px}
+#tour button{height:32px;padding:0 12px;border:2px solid #54381f;background:#fff6dc;color:#1a1423;font-weight:bold;white-space:nowrap}
+#tour button:hover{background:#fff}
+#tour button:focus-visible{outline-color:#1a1423}
+#tour button:disabled{opacity:.45;cursor:default}
+#away{display:grid;place-items:center;min-height:calc(100dvh - 110px);padding:24px;color:var(--dim);font-size:17px;text-align:center;word-break:keep-all}
+@media (max-width:640px){
+  #tour-home{height:96px}
+  #tour{flex-wrap:wrap;align-content:center;height:96px}
+  #tour p{flex:1 0 calc(100% - 60px);width:calc(100% - 60px);height:38px;font-size:14px;display:flex;align-items:center}
+  #tour div{width:100%}
+  #tour button{flex:1}
+}

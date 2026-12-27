@@ -1,7 +1,7 @@
-"""Invented boards and sessions, to try the office without Hermes: python3 -m office.demo [--crowd] [--busy N] [--still]
+"""Invented boards and sessions, to try the office without Hermes: python3 -m office.demo [--crowd] [--busy N] [--still] [--tour]
 
 Writes the few tables the office reads into office/demo-data/ and then plays an endless working day there.
-Everybody and everything in it is made up.
+Everybody and everything in it is made up. With --tour it plays the guided tour of tour.py instead.
 """
 from __future__ import annotations
 
@@ -581,11 +581,16 @@ def weather(demo: Demo):
 
 
 def main():
+    from . import tour          # it needs the invented office of this module
+
     parser = argparse.ArgumentParser(prog="python3 -m office.demo", description=__doc__.splitlines()[0])
     parser.add_argument("--crowd", action="store_true", help="about 20 characters and 60 cards")
     parser.add_argument("--busy", type=int, default=0, metavar="N", help="one bot with N cards and two chats at once")
     parser.add_argument("--still", action="store_true", help="write the opening scene and stop")
+    tour.add_options(parser)
     options = parser.parse_args()
+    if options.tour:
+        return tour.run(options.port, options.language)
     root = HERE / "demo-data"
     shutil.rmtree(root, ignore_errors=True)
     demo = Demo(root)
