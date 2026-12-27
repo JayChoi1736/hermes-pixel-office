@@ -5,11 +5,12 @@ What a bot said is in its own session database. What a script posts is in no dat
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from .text import clean, conclusion_of, gist, without_ids
+from .text import clean, conclusion_of, gist, reference, without_ids
 
 KEEP_SECONDS = 600              # how long the last meeting stays after its end
 SILENT_SECONDS = 900            # a meeting without a card is over when nobody was active for this long
@@ -18,17 +19,23 @@ THREAD_SECONDS = 24 * 3600      # a thread that had a card meeting is not a meet
 EARLY_SECONDS = 60              # the first question can be older than the comment that announces the meeting
 TEXT = 20_000
 
-# The newest record of every chat in the threads of card meetings and in the meeting channel.
+# Every chat in the threads of card meetings and in the meeting channel, with the time of its status line and of its
+# newest record.
 CHATS = """
-SELECT s.id, coalesce(s.thread_id, s.chat_id, '') AS thread, s.started_at,
+SELECT s.id, coalesce(s.thread_id, s.chat_id, '') AS thread, s.started_at, coalesce(s.last_activity_at, 0) AS status_at,
        max(s.started_at, coalesce(s.last_activity_at, 0),
            coalesce((SELECT max(timestamp) FROM messages WHERE session_id = s.id), 0)) AS active
 FROM sessions s WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent', 'cron') AND s.started_at <= ?
   AND (s.thread_id IN ({threads})
        OR (? != '' AND json_valid(s.origin_json) AND json_extract(s.origin_json, '$.parent_chat_id') = ?))"""
+# When a chat has a message, and whether the bot still has to go on after it.
+TIMES = """
+SELECT max(timestamp, ?) AS at, role = 'user' AS asked, role IN ('user', 'tool') OR coalesce(finish_reason, '') = 'tool_calls' AS works
+FROM messages WHERE session_id = ? AND timestamp <= ? ORDER BY at, id"""
+# Hermes can store an answer a second time when it shortens a long chat.
 SAID = """
-SELECT id, timestamp, content FROM messages WHERE session_id = ? AND role = 'assistant' AND finish_reason = 'stop'
-  AND trim(coalesce(content, '')) != '' AND timestamp BETWEEN ? AND ? ORDER BY timestamp, id"""
+SELECT min(id) AS id, timestamp, content FROM messages WHERE session_id = ? AND role = 'assistant' AND finish_reason = 'stop'
+  AND trim(coalesce(content, '')) != '' AND timestamp BETWEEN ? AND ? GROUP BY timestamp, content ORDER BY timestamp, id"""
 
 
 @dataclass
@@ -96,22 +103,37 @@ class Meetings:
         return found
 
     def chats(self, db, now):
-        """The chats of one bot that can belong to a meeting which is still shown, each with the times of its records."""
+        """The chats of one bot that can belong to a meeting."""
         threads, channel = sorted(set().union(*self.threads.values())), self.settings.channel
         rows = db.execute(CHATS.format(threads=",".join("?" * len(threads))), (now, *threads, channel, channel)).fetchall()
-        found = []
-        for row in rows:
-            times = []
-            if row["thread"] not in threads:
-                if row["active"] <= now - SILENT_SECONDS - KEEP_SECONDS:
-                    continue
-                times = [at for at, in db.execute("SELECT timestamp FROM messages WHERE session_id = ?", (row["id"],))]
-                times = [at for at in (row["started_at"], row["active"], *times) if at <= now]
-            found.append({"session": row["id"], "thread": row["thread"], "started": row["started_at"], "times": times})
-        return found
+        return [{"session": row["id"], "thread": row["thread"], "started": row["started_at"], "status": row["status_at"],
+                 "active": row["active"], "work": []} for row in rows]
+
+    def talks(self, chats, now):
+        """The chats, by bot, of all threads without a card in which any bot was active not long ago."""
+        booked = set().union(*self.threads.values())
+        recent = {chat["thread"] for mine in chats.values() for chat in mine
+                  if chat["thread"] not in booked and chat["active"] > now - SILENT_SECONDS - KEEP_SECONDS}
+        found = {profile: [chat for chat in mine if chat["thread"] in recent] for profile, mine in chats.items()}
+        return {profile: mine for profile, mine in found.items() if mine}
+
+    @staticmethod
+    def follow(db, chat, now):
+        """Adds when the bot was at work in this chat, as pairs of begin and end. From a question to its answer it works
+        without a break, however long a tool takes. The status line changes all the time and keeps no history, so it
+        moves an end but never a begin. A question is a little older than the session that it opens."""
+        last, works = chat["started"], False
+        work = [(last, last)]
+        for row in db.execute(TIMES, (chat["started"], chat["session"], now)):
+            work.append((last if works and not row["asked"] else row["at"], row["at"]))
+            last, works = row["at"], row["works"]
+        status = min(chat["status"], now)
+        if status > last and (works or status - last < SILENT_SECONDS):
+            work.append((last, status))
+        chat["work"] = work
 
     def shown(self, booked, chats, now):
-        """The meetings that go on, and the one that ended last. `chats` is profile -> chats()."""
+        """The meetings that go on, and the one that ended last. `chats` is profile -> chats(), after follow()."""
         by_thread = {}
         for profile, mine in chats.items():
             for chat in mine:
@@ -120,10 +142,10 @@ class Meetings:
         for meeting in booked:
             for profile, chat in by_thread.get(meeting.thread, ()) if meeting.thread else ():
                 if chat["started"] <= meeting.end:
-                    self._seat(meeting, profile, chat)
+                    self._seat(meeting, profile, chat["session"])
             found.append(meeting)
-        known = set().union(*self.threads.values())
-        found += [self._sitting(mine) for thread, mine in by_thread.items() if thread not in known]
+        for mine in by_thread.values():
+            found += self._sittings(mine)
         for meeting in found:
             if meeting.end > now:
                 meeting.end = None
@@ -133,29 +155,28 @@ class Meetings:
                       key=lambda meeting: (meeting.start, meeting.id))
 
     @staticmethod
-    def _seat(meeting, profile, chat):
+    def _seat(meeting, profile, session):
         if profile not in meeting.participants:
             meeting.participants.append(profile)
-        meeting.sessions.append((profile, chat["session"]))
+        if (profile, session) not in meeting.sessions:
+            meeting.sessions.append((profile, session))
 
-    def _sitting(self, mine):
-        """A meeting without a card. People can come back to a thread, so it starts after the last long silence there."""
-        times = sorted({(at, profile, chat["session"]) for profile, chat in mine for at in chat["times"]}, reverse=True)
-        first = last = times[0]
-        for record in times:
-            if first[0] - record[0] >= SILENT_SECONDS:
-                break
-            first = record
-        meeting = Meeting(f"talk:{first[1]}:{first[2]}:{int(first[0] * 1000)}", first[0], last[0] + SILENT_SECONDS)
-        for profile, chat in sorted(mine, key=lambda place: min(place[1]["times"])):
-            if any(at >= first[0] for at in chat["times"]):
-                self._seat(meeting, profile, chat)
-        return meeting
+    def _sittings(self, mine):
+        """The meetings in one thread without a card. When people come back after a long silence, a new one starts."""
+        found = []
+        for begin, end, profile, session in sorted((*work, profile, chat["session"]) for profile, chat in mine for work in chat["work"]):
+            if not found or begin >= found[-1].end:
+                found.append(Meeting(f"talk:{reference(profile, session)}:{int(begin * 1000)}", begin, begin + SILENT_SECONDS))
+            found[-1].end = max(found[-1].end, end + SILENT_SECONDS)
+            self._seat(found[-1], profile, session)
+        return found
 
     def listen(self, db, profile, meeting, now):
         """Adds what this bot said in the meeting."""
         early = EARLY_SECONDS if meeting.card else 0
         until = now if meeting.end is None else meeting.end
+        if meeting.end is not None and not meeting.card:
+            until = math.nextafter(until, 0)        # the next meeting in the thread can begin at the end of this one
         for who, session in meeting.sessions:
             if who != profile:
                 continue

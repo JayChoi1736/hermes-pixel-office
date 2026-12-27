@@ -6,8 +6,9 @@ from contextlib import closing
 from office.config import ConfigError
 from office.demo import close_meeting, meetings, open_meeting, open_talk, speak
 from office.records import MASK, Records
+from office.server import App
 from office.tests import OfficeCase
-from office.text import conclusion_of, gist
+from office.text import conclusion_of, gist, reference
 
 MEETINGS = {"start": "[MEETING]", "result": "[MEETING RESULT]", "conclusion": "Conclusion:", "channel": "meeting-channel",
             "participants": {"guest-1": "maker", "guest-2": "checker", "guest-3": "artist"}}
@@ -37,7 +38,7 @@ class CardMeetings(OfficeCase):
         shown = json.dumps(self.state())
         for meeting in meetings:
             for profile, session in meeting["sessions"].items():
-                self.assertIn(session, shown)
+                self.assertIn(reference(profile, session), shown)
                 self.assertNotIn(self.thread(profile, session), shown)
         self.assertNotIn("meeting-channel", shown)
 
@@ -141,7 +142,7 @@ class CardMeetings(OfficeCase):
         state = self.state()
         jobs = {job["profile"]: job for job in state["jobs"]}
         self.assertEqual(jobs["maker"]["meeting"], state["meetings"][0]["id"])
-        self.assertEqual({chat["session"] == "cafe": chat.get("meeting") for chat in jobs["maker"]["chats"]},
+        self.assertEqual({chat["session"] == reference("maker", "cafe"): chat.get("meeting") for chat in jobs["maker"]["chats"]},
                          {True: None, False: state["meetings"][0]["id"]})
 
     def test_a_session_database_that_cannot_be_read_only_silences_its_bot(self):
@@ -212,11 +213,111 @@ class ChannelMeetings(OfficeCase):
         for talk, text in zip(talks, ("First thread.", "Second thread.")):
             [shown] = [m for m in state["meetings"] if m["id"] == ids[text]]
             self.assertEqual(self.records.statement(shown["id"], shown["statements"][0]["id"])["text"], text)
-            marks = {chat["meeting"] for job in state["jobs"] for chat in job["chats"] if chat["session"] in talk["sessions"].values()}
+            mine = {reference(*place) for place in talk["sessions"].items()}
+            marks = {chat["meeting"] for job in state["jobs"] for chat in job["chats"] if chat["session"] in mine}
             self.assertEqual(marks, {shown["id"]})
         self.clock.sleep(60)
         speak(self.demo, talks[0], "scout")
         self.assertEqual({m["id"] for m in self.meetings()}, set(ids.values()))
+
+    def test_nobody_leaves_a_meeting_that_goes_on(self):
+        begin, talks = self.clock(), [open_talk(self.demo), open_talk(self.demo)]
+        for talk in talks:
+            speak(self.demo, talk, "scout", "Hello.")
+            speak(self.demo, talk, "writer", "Good morning.")
+        ids = {meeting["id"] for meeting in self.meetings()}
+        for text in ("Ten.", "Twenty."):
+            self.clock.sleep(600)
+            for talk in talks:
+                speak(self.demo, talk, "scout", text)
+        for at in (24 * 60 + 59, 25 * 60, 34 * 60 + 59):
+            self.clock.now = begin + at
+            shown = self.meetings()
+            self.assertEqual({meeting["id"] for meeting in shown}, ids, at)
+            for meeting in shown:
+                self.assertEqual((meeting["start"], meeting["end"], meeting["participants"], [s["gist"] for s in meeting["statements"]]),
+                                 (begin, None, ["scout", "writer"], ["Hello.", "Good morning.", "Ten.", "Twenty."]), at)
+        self.clock.now = begin + 35 * 60
+        [last] = self.meetings()
+        self.assertIn(last["id"], ids)
+        self.assertEqual((last["end"], len(last["participants"]), len(last["statements"])), (begin + 35 * 60, 2, 4))
+
+    def test_a_long_tool_is_no_silence(self):
+        begin, talk = self.clock(), open_talk(self.demo, ("scout",))
+        session = talk["sessions"]["scout"]
+        self.demo.call("scout", session, "terminal")
+        old = self.meetings()[0]["id"]
+        for _ in range(20):
+            self.clock.sleep(60)
+            self.demo.on_profile("scout", ("UPDATE sessions SET last_activity_at=? WHERE id=?", (self.clock(), session)))
+            [shown] = self.meetings()
+            self.assertEqual((shown["id"], shown["start"], shown["end"]), (old, begin, None))
+        self.demo.tool("scout", session, "terminal")
+        speak(self.demo, talk, "scout")
+        [shown] = self.meetings()
+        self.assertEqual((shown["id"], shown["start"], len(shown["statements"])), (old, begin, 1))
+
+    def test_a_question_that_is_older_than_its_session_does_not_move_the_start(self):
+        begin, talk = self.clock(), open_talk(self.demo, ("scout",))
+        before = self.meetings()
+        self.demo.on_profile("scout", ("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,'user','Hello?',?)",
+                                       (talk["sessions"]["scout"], begin - 4)))
+        self.assertEqual(self.meetings(), before)
+
+    def test_the_last_meeting_stays_beside_the_next_one_in_its_thread(self):
+        begin, talk = self.clock(), open_talk(self.demo)
+        speak(self.demo, talk, "scout", "Before.")
+        self.clock.sleep(900)
+        speak(self.demo, talk, "scout", "After.")
+        self.assertEqual([(m["start"], m["end"], m["participants"], [s["gist"] for s in m["statements"]]) for m in self.meetings()],
+                         [(begin, begin + 900, ["scout", "writer"], ["Before."]), (begin + 900, None, ["scout"], ["After."])])
+
+    def test_an_answer_that_is_stored_twice_is_one_statement(self):
+        talk = open_talk(self.demo)
+        speak(self.demo, talk, "scout", "Once.")
+        before = self.meetings()
+        speak(self.demo, talk, "scout", "Once.")        # Hermes copies old messages when it shortens a long chat
+        self.assertEqual(self.meetings(), before)
+
+    def test_no_name_of_a_session_gives_its_place_away(self):
+        places = [("thread-71", "chat-81"), ("thread-72", "chat-82")]
+        for thread, chat in places:
+            for profile in ("scout", "writer"):
+                session = f"{thread}:{chat}:meeting-channel:{profile}"
+                self.demo.chat(profile, "discord", session, place=thread, parent="meeting-channel")
+                self.demo.on_profile(profile, ("UPDATE sessions SET chat_id=? WHERE id=?", (chat, session)),
+                                     ("INSERT INTO sessions (id, source, parent_session_id, started_at, last_activity_at) VALUES (?,'subagent',?,?,?)",
+                                      (f"helper:{session}", session, self.clock(), self.clock())))
+                self.demo.tool(profile, session, "patch" if thread == "thread-71" else "terminal")
+                self.demo.say(profile, session, f"{profile} {thread[-2:]}. More of it.")
+        card = self.demo.card("shop", "one", "maker")
+        self.demo.start(card, "maker")
+        app = App(self.config, self.records)
+        text = app.state().decode()
+        for place in ("meeting-channel", *(place for pair in places for place in pair)):
+            self.assertNotIn(place, text)
+
+        def ask(path, **query):
+            status, _, body = app.answer(path, {name: [value] for name, value in query.items()})
+            self.assertEqual(status, 200)
+            return json.loads(body)
+
+        state = json.loads(text)
+        jobs = {job["profile"]: job for job in state["jobs"]}
+        self.assertEqual(len({helper["id"] for profile in ("scout", "writer") for helper in jobs[profile]["helpers"]}), 4)
+        self.assertEqual([m["participants"] for m in state["meetings"]], [["scout", "writer"]] * 2)
+        for meeting in state["meetings"]:
+            number = meeting["statements"][0]["gist"][-3:-1]
+            for said in meeting["statements"]:
+                self.assertEqual(ask("/statement", meeting=meeting["id"], id=said["id"])["text"], f"{said['who']} {number}. More of it.")
+                [chat] = [chat for chat in jobs[said["who"]]["chats"] if chat["meeting"] == meeting["id"]]
+                self.assertEqual([step["activity"] for step in ask("/bot", profile=said["who"], session=chat["session"])["activities"]],
+                                 ["write" if number == "71" else "run"])
+        self.assertEqual(ask("/bot", profile="scout", session="thread-71:chat-81:meeting-channel:scout"), {"activities": []})
+        self.assertEqual(ask("/bot", profile="maker", session=jobs["scout"]["session"]), {"activities": []})
+        self.assertEqual(len(ask("/bot", profile="scout")["activities"]), 1)
+        self.demo.work(card, "read_file")
+        self.assertEqual([step["activity"] for step in ask("/bot", profile="maker", session=jobs["maker"]["session"])["activities"]], ["read"])
 
     def test_other_places_are_no_meeting_and_no_place_leaves_the_server(self):
         self.demo.chat("maker", "discord", "cafe", place="cafe-thread", parent="cafe-7002")

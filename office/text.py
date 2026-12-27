@@ -1,6 +1,7 @@
 """Text from cards and chats, made safe and short for display."""
 from __future__ import annotations
 
+import hashlib
 import re
 
 MASK = "••••••"
@@ -48,6 +49,11 @@ def without_ids(text, names, hidden=()):
     for known in filter(None, (*names, *hidden)):
         text = re.sub(rf"(?<!\w){re.escape(known)}(?!\w)", lambda _: names.get(known, MASK), text)
     return CHAT_ID.sub(MASK, text)
+
+
+def reference(profile, session):
+    """What the page gets instead of the id of a session. Such an id can hold the id of the chat."""
+    return hashlib.sha256(f"{profile}\n{session}".encode()).hexdigest()[:16]
 
 
 def plain(line):

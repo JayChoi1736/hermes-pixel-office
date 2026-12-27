@@ -18,7 +18,7 @@ from . import signals
 from .config import Config
 from .meetings import Meetings
 from .runs import COLUMNS, Runs
-from .text import MASK, clean     # noqa: F401 (MASK is part of what this module offers)
+from .text import MASK, clean, reference     # noqa: F401 (MASK is part of what this module offers)
 
 DONE_SECONDS = 24 * 3600       # how long a finished card stays on the wall
 ACTIVE_SECONDS = 300           # a session without a sign of life for this long is not shown as working
@@ -217,6 +217,7 @@ class Records:
             meetings = self._meetings(booked, now)
             self._mark_meetings(jobs, meetings)
             more["meetings"] = [meeting.shown() for meeting in meetings]
+            self._hide_sessions(jobs)
         return {"now": now, "stages": {stage: sum(card["stage"] == stage for card in cards) for stage in STAGES},
                 "boards": boards, "cards": cards, "jobs": jobs, "handoffs": handoffs,
                 "cursors": cursors, "questions": questions, "lines": lines, "residents": self._residents(), "lead": self.config.lead,
@@ -500,23 +501,27 @@ class Records:
     # -- meetings -----------------------------------------------------------------------------------------------
 
     def _meetings(self, booked, now):
-        """The meetings to show, with what everybody said. The bots of a database that cannot be read are silent."""
-        chats, files = {}, self.session_files()
-        for profile, path in files.items():
-            try:
-                with read_only(path) as db:
-                    chats[profile] = self.meetings.chats(db, now)
-            except sqlite3.Error:
-                continue
+        """The meetings to show, with what everybody said."""
+        files = self.session_files()
+        chats = self._ask(files, files, lambda db, profile: self.meetings.chats(db, now))
+        talks = self.meetings.talks(chats, now)
+        self._ask(files, talks, lambda db, profile: [self.meetings.follow(db, chat, now) for chat in talks[profile]])
         meetings = self.meetings.shown(booked, chats, now)
-        for profile in {profile for meeting in meetings for profile, _ in meeting.sessions}:
+        guests = {profile for meeting in meetings for profile, _ in meeting.sessions}
+        self._ask(files, guests, lambda db, profile: [self.meetings.listen(db, profile, meeting, now) for meeting in meetings])
+        return meetings
+
+    @staticmethod
+    def _ask(files, profiles, question):
+        """Bot -> the answer of its database. A bot whose database cannot be read is left out."""
+        answers = {}
+        for profile in profiles:
             try:
                 with read_only(files[profile]) as db:
-                    for meeting in meetings:
-                        self.meetings.listen(db, profile, meeting, now)
+                    answers[profile] = question(db, profile)
             except sqlite3.Error:
                 continue
-        return meetings
+        return answers
 
     @staticmethod
     def _mark_meetings(jobs, meetings):
@@ -527,6 +532,15 @@ class Records:
                 if (job["profile"], chat["session"]) in places:
                     chat["meeting"] = places[job["profile"], chat["session"]]
                     job.setdefault("meeting", chat["meeting"])
+
+    @staticmethod
+    def _hide_sessions(jobs):
+        """The last step before the page gets the jobs. activities() knows the session of a reference."""
+        for job in jobs:
+            for place in (job, *job.get("chats", ())):
+                place["session"] = place["session"] and reference(job["profile"], place["session"])
+            for helper in job["helpers"]:
+                helper["id"] = reference(job["profile"], helper["id"])
 
     def statement(self, meeting_id, statement_id):
         """The full text of one statement in a meeting that is still shown."""
@@ -628,9 +642,13 @@ class Records:
         if path is None:
             return []
         with read_only(path) as db:
-            sessions = sessions[:50] or [row["id"] for row in db.execute(
-                "SELECT id FROM sessions WHERE source != 'subagent' "
-                "ORDER BY coalesce(last_activity_at, started_at) DESC LIMIT 1")]
+            asked = sessions[:50]
+            if asked and self.meetings.on:      # the page has only references, see _hide_sessions()
+                sessions = [key for key, in db.execute("SELECT id FROM sessions") if reference(profile, key) in asked]
+            else:
+                sessions = asked or [row["id"] for row in db.execute(
+                    "SELECT id FROM sessions WHERE source != 'subagent' "
+                    "ORDER BY coalesce(last_activity_at, started_at) DESC LIMIT 1")]
             rows = db.execute(f"SELECT tool_name, timestamp FROM messages WHERE session_id IN "
                               f"({','.join('?' * len(sessions))}) AND role='tool' ORDER BY id DESC LIMIT 5", sessions).fetchall()
         return [{"activity": activity_of(row["tool_name"] or "unknown"), "at": row["timestamp"]} for row in rows]

@@ -185,8 +185,8 @@ class Demo:
         calls = [{"id": f"{session}-{tool}", "function": {"name": tool, "arguments": "never shown"}} for tool in tools]
         self.on_profile(profile, ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id=?",
                                   (now, f"executing tool: {tools[0]}", session)),
-                        ("INSERT INTO messages (session_id, role, content, timestamp, tool_calls) "
-                         "VALUES (?,'assistant','never shown',?,?)", (session, now, json.dumps(calls))))
+                        ("INSERT INTO messages (session_id, role, content, timestamp, tool_calls, finish_reason) "
+                         "VALUES (?,'assistant','never shown',?,?,'tool_calls')", (session, now, json.dumps(calls))))
 
     def tool(self, profile, session, tool):
         now = self.clock()
