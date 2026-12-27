@@ -26,11 +26,14 @@ LOGIN = re.compile(r"(://[^\s/:@]{0,99}:)[^\s/@]{1,200}(?=@)")       # https://n
 def clean(text, limit):
     """Card text for display: anything that looks like a key is masked, then the text is cut to `limit`."""
     text = (text or "")[:limit + 4000]      # no page shows more, and a very long comment must not cost seconds
-    text = LOGIN.sub(rf"\1{MASK}", NAMED.sub(rf"\1{MASK}", KEY.sub(MASK, text))).strip()
+    return cut(LOGIN.sub(rf"\1{MASK}", NAMED.sub(rf"\1{MASK}", KEY.sub(MASK, text))).strip(), limit)
+
+
+def cut(text, limit):
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
 
 
-CHAT_ID = re.compile(r"(?<!\d)\d{17,20}(?!\d)")       # Discord numbers its servers, channels, threads and people like this
+CHAT_ID = r"(?<!\d)\d{17,20}(?!\d)"       # Discord numbers its servers, channels, threads and people like this
 GIST = 80
 FENCE = re.compile(r"(?ms)^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)")
 NOT_A_SENTENCE = re.compile(r"\s*(?:#{1,6}\s|\||(?:[-*_=]\s*){3,}$)")       # a heading, a table or a rule
@@ -43,17 +46,60 @@ DECORATED = tuple(map(re.compile, (
     r"(?<!\w)_{1,3}(?=\S)([^_]+)_{1,3}(?!\w)", r"~~([^~]+)~~", r"\|\|([^|]+)\|\|")))
 
 
-def without_ids(text, names, hidden=()):
-    """Mentions become names where `names` has one. Other ids of chats and people are masked, and so is all of `hidden`."""
-    text = re.sub(r"<([@#])[!&]?([\w-]+)>", lambda found: found[1] + names.get(found[2], "…"), text)
-    for known in filter(None, (*names, *hidden)):
-        text = re.sub(rf"(?<!\w){re.escape(known)}(?!\w)", lambda _: names.get(known, MASK), text)
-    return CHAT_ID.sub(MASK, text)
+def id_filter(names, hidden=()):
+    """A function for texts. Mentions become names where `names` has one. Other ids of chats and people are masked, and
+    so is all of `hidden`."""
+    known = sorted({*names, *hidden} - {""}, key=lambda place: (-len(place), place))
+    either = "|".join(map(re.escape, known)) or "(?!)"
+    pattern = re.compile(rf"<([@#])[!&]?([\w-]+)>|(?<![0-9A-Za-z])({either})(?![0-9A-Za-z])|{CHAT_ID}")
+
+    def replace(found):
+        if found[1]:
+            return found[1] + names.get(found[2], "…")
+        return names.get(found[3], MASK)
+
+    return lambda text: pattern.sub(replace, text)
+
+
+def every_text(data, change):
+    """`data` for the page with `change` applied to every text in it."""
+    done = {}
+
+    def walk(value):
+        if isinstance(value, str):
+            if value not in done:
+                done[value] = change(value)
+            return done[value]
+        if isinstance(value, dict):
+            return {key: walk(entry) for key, entry in value.items()}
+        return [walk(entry) for entry in value] if isinstance(value, list) else value
+
+    return walk(data)
 
 
 def reference(profile, session):
     """What the page gets instead of the id of a session. Such an id can hold the id of the chat."""
     return hashlib.sha256(f"{profile}\n{session}".encode()).hexdigest()[:16]
+
+
+# Where a sentence ends: before a space, or right before the next sentence if its writer forgot the space. A number
+# ("1.2"), a file ("notes.txt") and a quotation that goes on ("Why?"라고) have no end in them.
+CLOSERS = r"[\"')\]”’」』]*"
+GOES_ON = r"(?!(?:이?라[는고며면]?|이?란|하[고며는]|[는은이가를을로와과도에])\s)"
+SENTENCE_END = re.compile(
+    r"(?<=[.!?。！？…])[\"')\]]*\s"
+    rf"|(?:(?<=[^\W\d][.])|(?<=[)\]\"'%][.])|(?<=[!?])){CLOSERS}(?=[가-힣ぁ-ヿ一-鿿]){GOES_ON}"
+    rf"|(?:(?<=[^\W\dA-Z][.])|(?<=[!?])){CLOSERS}(?=[A-Z](?:[a-z]|['’\s]))"
+    rf"|(?:(?<=[。！？])|(?<=[다요죠까][.!?])){CLOSERS}(?=\w){GOES_ON}")
+LITERAL = re.compile(r"`[^`\n]+`|\w+://[^\s)]*[^\s.!?。！？…)\]\"']")        # code and addresses hold no end of a sentence
+MARKS = ".!?。！？…"
+HELD = {ord(mark): 0xE000 + place for place, mark in enumerate(MARKS)}
+FREED = {held: mark for mark, held in HELD.items()}
+
+
+def first_sentence(text):
+    held = LITERAL.sub(lambda found: found[0].translate(HELD), text)
+    return SENTENCE_END.split(plain(held), maxsplit=1)[0].translate(FREED)
 
 
 def plain(line):
@@ -90,10 +136,10 @@ def paragraphs(text, conclusion):
 def gist(text, conclusion=""):
     """The first plain sentence, in at most 80 characters. Headings, labels such as "Reasons:", tables, code and the
     line with the conclusion count only if there is nothing else."""
-    firsts = [(fits, re.split(r"(?<=[.!?。…])[\"')\]]*\s", plain(part), maxsplit=1)[0]) for fits, part in paragraphs(text, conclusion)]
+    firsts = [(fits, first_sentence(part)) for fits, part in paragraphs(text, conclusion)]
     firsts = [(fits, words) for fits, words in firsts if any(letter.isalnum() for letter in words)]
     first = next((words for fits, words in firsts if fits and not words.endswith((":", "："))), firsts[0][1] if firsts else "")
-    return first if len(first) <= GIST else first[:GIST - 1].rstrip() + "…"
+    return first if len(first) <= GIST else cut(first, GIST - 1)
 
 
 def conclusion_of(text, mark):

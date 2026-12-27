@@ -4,18 +4,21 @@ from __future__ import annotations
 import json
 import math
 
-from .text import clean, without_ids
+from .text import clean, cut, id_filter
 
 OLD_SECONDS = 1200              # a file that was not renewed for this long says nothing about now
 FILE_BYTES = 1_000_000
+TEXT = 20_000
 KINDS, LEVELS = ("job", "quota"), ("warning", "critical")
+
+without_ids = id_filter({})
 
 
 def _text(entry, key, limit=300):
     if not isinstance(entry[key], str):
         raise ValueError(key)
     entry[key].encode()         # half of a surrogate pair could not be sent to the page
-    return without_ids(clean(entry[key], limit), {})
+    return cut(without_ids(clean(entry[key], TEXT)), limit)
 
 
 def _number(entry, key, optional=False):

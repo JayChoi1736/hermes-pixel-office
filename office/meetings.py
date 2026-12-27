@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from .text import clean, conclusion_of, gist, reference, without_ids
+from .text import clean, conclusion_of, cut, gist, id_filter, reference
 
 KEEP_SECONDS = 600              # how long the last meeting stays after its end
 SILENT_SECONDS = 900            # a meeting without a card is over when nobody was active for this long
@@ -28,6 +28,10 @@ SELECT s.id, coalesce(s.thread_id, s.chat_id, '') AS thread, s.started_at, coale
 FROM sessions s WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent', 'cron') AND s.started_at <= ?
   AND (s.thread_id IN ({threads})
        OR (? != '' AND json_valid(s.origin_json) AND json_extract(s.origin_json, '$.parent_chat_id') = ?))"""
+# Every place that the bot chats in. The sources left out are no chats with people.
+PLACES = """
+SELECT DISTINCT chat_id, thread_id, CASE WHEN json_valid(origin_json) THEN json_extract(origin_json, '$.parent_chat_id') END
+FROM sessions WHERE coalesce(source, '') NOT IN ('kanban', 'subagent', 'cron', 'cli', 'gui', 'local', 'oneshot')"""
 # When a chat has a message, and whether the bot still has to go on after it.
 TIMES = """
 SELECT max(timestamp, ?) AS at, role = 'user' AS asked, role IN ('user', 'tool') OR coalesce(finish_reason, '') = 'tool_calls' AS works
@@ -43,6 +47,7 @@ class Meeting:
     id: str
     start: float
     end: float | None
+    heard: float = 0            # what the bots said since then belongs to the meeting
     thread: str = ""            # never leaves the server
     card: str | None = None
     title: str = ""
@@ -68,9 +73,21 @@ class Meetings:
         self.on = bool(settings.start or settings.channel)
         self.names = {guest: name(profile) for guest, profile in settings.participants.items()}
         self.threads = {}       # board -> threads of its card meetings, also while the board cannot be read
+        self.places = {}        # bot -> ids of the channels and threads that it chats in, also while its database cannot be read
+        self.seen, self.seen_at = {}, 0         # thread -> the latest meetings without a card in it, see _sittings()
+        self.hide = id_filter(self.names, (settings.channel,))
 
-    def _safe(self, text, limit, thread=""):
-        return without_ids(clean(text, limit), self.names, (thread, self.settings.channel))
+    def learn(self, db, profile):
+        """Remembers the places of this bot. A name like "general" could be any word, so only an id with a digit counts."""
+        self.places[profile] = {str(place) for row in db.execute(PLACES) for place in row
+                                if place and len(str(place)) > 4 and re.search(r"\d", str(place))}
+
+    def use_places(self):
+        """From now on hide() masks every place that is known."""
+        self.hide = id_filter(self.names, set().union((self.settings.channel,), *self.threads.values(), *self.places.values()))
+
+    def _safe(self, text, limit):
+        return cut(self.hide(clean(text, TEXT)), limit)
 
     def on_board(self, db, slug, now):
         """The card meetings of the last day. A meeting ends with the next result, or with the next meeting on its card."""
@@ -88,14 +105,14 @@ class Meetings:
                 before.end = row["created_at"]
             if row["body"].startswith(result):
                 if before and before.end == row["created_at"]:
-                    before.result = self._safe(row["body"][len(result):].strip().split("\n")[0], 300, before.thread)
+                    before.result = row["body"][len(result):].strip().split("\n")[0]
                 continue
             thread = re.search(r"\bthread_id=(\S+)", row["body"])
             guests = re.search(r"\bparticipants=(\S+)", row["body"])
             profiles = [self.settings.participants.get(guest) for guest in guests.group(1).split(",")] if guests else []
             meeting = Meeting(f"{slug}/{row['task_id']}:{row['id']}", row["created_at"], row["created_at"] + LONGEST_SECONDS,
-                              thread.group(1) if thread else "", f"{slug}/{row['task_id']}")
-            meeting.title = self._safe(row["title"], TEXT, meeting.thread)
+                              row["created_at"] - EARLY_SECONDS, thread.group(1) if thread else "", f"{slug}/{row['task_id']}",
+                              row["title"])
             meeting.participants = [profile for profile in dict.fromkeys(profiles) if profile and profile not in self.hidden]
             current[row["task_id"]] = meeting
             found.append(meeting)
@@ -120,8 +137,9 @@ class Meetings:
     @staticmethod
     def follow(db, chat, now):
         """Adds when the bot was at work in this chat, as pairs of begin and end. From a question to its answer it works
-        without a break, however long a tool takes. The status line changes all the time and keeps no history, so it
-        moves an end but never a begin. A question is a little older than the session that it opens."""
+        without a break, however long a tool takes. The status line changes all the time and keeps no history. After a
+        silence it is the first sign of a question that is not stored yet. A question is a little older than the
+        session that it opens."""
         last, works = chat["started"], False
         work = [(last, last)]
         for row in db.execute(TIMES, (chat["started"], chat["session"], now)):
@@ -130,6 +148,8 @@ class Meetings:
         status = min(chat["status"], now)
         if status > last and (works or status - last < SILENT_SECONDS):
             work.append((last, status))
+        elif status > last and status == chat["status"]:
+            work.append((status, status))
         chat["work"] = work
 
     def shown(self, booked, chats, now):
@@ -143,9 +163,14 @@ class Meetings:
             for profile, chat in by_thread.get(meeting.thread, ()) if meeting.thread else ():
                 if chat["started"] <= meeting.end:
                     self._seat(meeting, profile, chat["session"])
+            meeting.title, meeting.result = self._safe(meeting.title, TEXT), self._safe(meeting.result, 300)
             found.append(meeting)
-        for mine in by_thread.values():
-            found += self._sittings(mine)
+        if now < self.seen_at - 60:
+            self.seen = {}                      # the clock was set back
+        self.seen_at = now
+        self.seen = {thread: seen for thread, seen in self.seen.items() if seen[-1][1] > now - 2 * SILENT_SECONDS - KEEP_SECONDS}
+        for thread, mine in by_thread.items():
+            found += self._sittings(thread, mine)
         for meeting in found:
             if meeting.end > now:
                 meeting.end = None
@@ -161,27 +186,38 @@ class Meetings:
         if (profile, session) not in meeting.sessions:
             meeting.sessions.append((profile, session))
 
-    def _sittings(self, mine):
-        """The meetings in one thread without a card. When people come back after a long silence, a new one starts."""
-        found = []
-        for begin, end, profile, session in sorted((*work, profile, chat["session"]) for profile, chat in mine for work in chat["work"]):
+    def _sittings(self, thread, mine):
+        """The meetings in one thread without a card. When people come back after a long silence, a new one starts.
+
+        The records lose the times of old status lines, and get some messages late. So a meeting that was seen before
+        counts like one more record, and keeps its id and its start."""
+        works = [(*work, ((profile, chat["session"]),), "") for profile, chat in mine for work in chat["work"]]
+        if not works:
+            return []
+        found, named = [], set()
+        for begin, end, seats, known in sorted(works + self.seen.get(thread, [])):
             if not found or begin >= found[-1].end:
-                found.append(Meeting(f"talk:{reference(profile, session)}:{int(begin * 1000)}", begin, begin + SILENT_SECONDS))
-            found[-1].end = max(found[-1].end, end + SILENT_SECONDS)
-            self._seat(found[-1], profile, session)
+                found.append(Meeting(f"talk:{reference(*seats[0])}:{int(begin * 1000)}", begin, begin + SILENT_SECONDS, begin))
+            meeting = found[-1]
+            meeting.end = max(meeting.end, end + SILENT_SECONDS)
+            if known and len(found) not in named:
+                named.add(len(found))
+                meeting.id, meeting.start = known, begin
+            for seat in seats:
+                self._seat(meeting, *seat)
+        self.seen[thread] = [(meeting.start, meeting.end - SILENT_SECONDS, tuple(meeting.sessions), meeting.id) for meeting in found[-3:]]
         return found
 
     def listen(self, db, profile, meeting, now):
         """Adds what this bot said in the meeting."""
-        early = EARLY_SECONDS if meeting.card else 0
         until = now if meeting.end is None else meeting.end
         if meeting.end is not None and not meeting.card:
             until = math.nextafter(until, 0)        # the next meeting in the thread can begin at the end of this one
         for who, session in meeting.sessions:
             if who != profile:
                 continue
-            for row in db.execute(SAID, (session, meeting.start - early, until)):
-                text = self._safe(str(row["content"]), TEXT, meeting.thread)
+            for row in db.execute(SAID, (session, meeting.heard, until)):
+                text = self._safe(str(row["content"]), TEXT)
                 first, conclusion = _summary(text, self.settings.conclusion)
                 meeting.statements.append({"id": f"{profile}:{row['id']}", "who": profile, "at": row["timestamp"], "gist": first,
                                            "conclusion": conclusion, "text": text})

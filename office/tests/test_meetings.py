@@ -124,6 +124,28 @@ class CardMeetings(OfficeCase):
             self.assertIsNone(self.records.statement(*wrong))
         self.assertIsNone(Records(self.configure(), self.clock).statement(shown["id"], said["id"]))
 
+    def test_no_place_in_the_text_of_a_card_leaves_the_server(self):
+        self.demo.chat("artist", "discord", "elsewhere", place="cafe-7002", parent="cafe-7000")
+        places = (SNOWFLAKE, "cafe-7002", "cafe-7000", "idea-thread-5", "meeting-channel")
+        self.demo.signals(alerts=[{"id": "a", "kind": "job", "level": "warning", "title": "In cafe-7002", "detail": "", "since": None}])
+        self.records = Records(self.configure(meetings=MEETINGS, replay=True, signals="home/signals.json"), self.clock)
+        words = "A long title for a line of the railway, about " + ", ".join(places)
+        card = self.demo.card("shop", words, "maker", tenant="run")
+        self.demo.start(card, "maker")
+        stuck = self.demo.card("shop", words, "scout", "blocked", tenant="run")
+        self.demo.comment(stuck, "[QUESTION] Is idea-thread-5에서 or cafe-7002 right?")
+        self.demo.finish_card(self.demo.card("shop", words, "maker"))
+        self.demo.comment(stuck, "[MEETING] thread_id=idea-thread-5 participants=guest-1")
+        self.demo.comment(stuck, "[MEETING RESULT] yes, " + "x" * 280 + " " + SNOWFLAKE)
+        state = self.state()
+        self.assertTrue(state["replay"] and state["handoffs"] and state["meetings"])
+        self.assertIn(stuck, [shown["id"] for shown in state["cards"]])
+        for shown in (state, self.records.card(card), self.records.card(stuck)):
+            text = json.dumps(shown)
+            for place in (*places, SNOWFLAKE[:6]):
+                self.assertNotIn(place, text)
+            self.assertIn("A long title for a line", text)
+
     def test_keys_and_ids_are_masked(self):
         meeting, key = open_meeting(self.demo, self.idea), "sk-" + "demo" * 6
         thread = self.thread("maker", meeting["sessions"]["maker"])
@@ -264,6 +286,36 @@ class ChannelMeetings(OfficeCase):
                                        (talk["sessions"]["scout"], begin - 4)))
         self.assertEqual(self.meetings(), before)
 
+    def status(self, talk, profile):
+        self.demo.on_profile(profile, ("UPDATE sessions SET last_activity_at=? WHERE id=?", (self.clock(), talk["sessions"][profile])))
+
+    def test_activity_after_a_silence_is_a_new_meeting_before_anything_is_stored(self):
+        begin, talk = self.clock(), open_talk(self.demo)
+        speak(self.demo, talk, "scout", "Opening.")
+        first = self.meetings()[0]["id"]
+        self.clock.sleep(1199)
+        self.assertEqual([(m["id"], m["end"]) for m in self.meetings()], [(first, begin + 900)])       # only silence so far
+        self.clock.sleep(1)
+        self.status(talk, "scout")
+        ended, again = self.meetings()
+        self.assertEqual((ended["id"], ended["end"], len(ended["statements"])), (first, begin + 900, 1))
+        self.assertEqual((again["start"], again["end"], again["participants"], again["statements"]), (begin + 1200, None, ["scout"], []))
+        [job] = [job for job in self.state()["jobs"] if job["profile"] == "scout"]
+        self.assertEqual(job["meeting"], again["id"])
+        for _ in range(20):         # the status line moves on, and the meeting stays the same one
+            self.clock.sleep(60)
+            self.status(talk, "scout")
+            self.assertEqual([(m["id"], m["start"]) for m in self.meetings() if m["end"] is None], [(again["id"], begin + 1200)])
+        session = talk["sessions"]["scout"]
+        self.demo.on_profile("scout", ("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,'user','Hello?',?)",
+                                       (session, begin + 1196)))        # the question is stored late
+        self.demo.say("scout", session, "I am back.")
+        [shown] = self.meetings()
+        self.assertEqual((shown["id"], shown["start"], [s["gist"] for s in shown["statements"]]), (again["id"], begin + 1200, ["I am back."]))
+        self.assertEqual(self.records.statement(shown["id"], shown["statements"][0]["id"])["text"], "I am back.")
+        self.clock.sleep(900)
+        self.assertEqual([(m["id"], m["end"]) for m in self.meetings()], [(again["id"], self.clock())])
+
     def test_the_last_meeting_stays_beside_the_next_one_in_its_thread(self):
         begin, talk = self.clock(), open_talk(self.demo)
         speak(self.demo, talk, "scout", "Before.")
@@ -354,6 +406,14 @@ class Texts(unittest.TestCase):
                             ("It fits. The\nreasons:\n- one", "It fits."), ("Reasons:\nIt is\nsmall.", "It is small."),
                             ("**Title**\nIt is\nsmall.", "It is small."), ("# Title\nIt is\nsmall.", "It is small."),
                             ("One line  \nAnother line", "One line"), ("Words\n```\ncode\n```\nmore", "Words")):
+            self.assertEqual(gist(text, "Conclusion:"), first, text)
+        for text, first in (("첫 문장입니다.다음 문장입니다.", "첫 문장입니다."), ("**좋습니다.**다음 문장", "좋습니다."), ("될까요?네, 됩니다.", "될까요?"),
+                            ("It fits.Next one.", "It fits."), ("It fits!Next one.", "It fits!"), ("はい。次です。", "はい。"),
+                            ("(작습니다.)다음 문장", "(작습니다."), ("좋습니다.API를 씁니다.", "좋습니다."),
+                            ("버전 1.2와 notes.txt를 봅니다.끝", "버전 1.2와 notes.txt를 봅니다."), ('"왜?"라고 물었습니다.네', '"왜?"라고 물었습니다.'),
+                            ("Call `fmt.Println` or `a. b` first.Then stop.", "Call fmt.Println or a. b first."),
+                            ("See https://example.com/a?Query=1.Two for it. More", "See https://example.com/a?Query=1.Two for it."),
+                            ("See https://example.com/a. More", "See https://example.com/a."), ("1.첫째 항목입니다.둘째", "1.첫째 항목입니다.")):
             self.assertEqual(gist(text, "Conclusion:"), first, text)
         self.assertEqual(gist("word\n" * 40), ("word " * 40)[:79].rstrip() + "…")
         self.assertEqual(gist("word " * 40), ("word " * 40)[:79].rstrip() + "…")

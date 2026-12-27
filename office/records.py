@@ -18,7 +18,7 @@ from . import signals
 from .config import Config
 from .meetings import Meetings
 from .runs import COLUMNS, Runs
-from .text import MASK, clean, reference     # noqa: F401 (MASK is part of what this module offers)
+from .text import MASK, clean, cut, every_text, reference     # noqa: F401 (MASK is part of what this module offers)
 
 DONE_SECONDS = 24 * 3600       # how long a finished card stays on the wall
 ACTIVE_SECONDS = 300           # a session without a sign of life for this long is not shown as working
@@ -218,10 +218,14 @@ class Records:
             self._mark_meetings(jobs, meetings)
             more["meetings"] = [meeting.shown() for meeting in meetings]
             self._hide_sessions(jobs)
-        return {"now": now, "stages": {stage: sum(card["stage"] == stage for card in cards) for stage in STAGES},
-                "boards": boards, "cards": cards, "jobs": jobs, "handoffs": handoffs,
-                "cursors": cursors, "questions": questions, "lines": lines, "residents": self._residents(), "lead": self.config.lead,
-                **more}
+        state = {"now": now, "stages": {stage: sum(card["stage"] == stage for card in cards) for stage in STAGES},
+                 "boards": boards, "cards": cards, "jobs": jobs, "handoffs": handoffs,
+                 "cursors": cursors, "questions": questions, "lines": lines, "residents": self._residents(), "lead": self.config.lead,
+                 **more}
+        state = every_text(state, self.meetings.hide) if self.meetings.on else state
+        for line in state["lines"]:         # shortened last, because a part of an id is not masked
+            line["title"] = cut(line["title"], 60)
+        return state
 
     def _residents(self):
         names = dict(self.config.profiles)
@@ -262,7 +266,7 @@ class Records:
                 raise
             return []
         known, asked = {card["id"]: card for card in cards}, {question["card"] for question in questions}
-        return [{**run, "id": f"{board.slug}/{run['name']}", "board": board.slug, "title": clean(run["title"], 60),
+        return [{**run, "id": f"{board.slug}/{run['name']}", "board": board.slug, "title": clean(run["title"], LONG),
                  "final": f"{board.slug}/{run['final']}" if run["final"] else "",
                  "riders": [f"{board.slug}/{card}" for card in run["riders"]],
                  "stations": [self._station(board, place, known, asked) for place in run["stations"]]} for run in found]
@@ -503,6 +507,7 @@ class Records:
     def _meetings(self, booked, now):
         """The meetings to show, with what everybody said."""
         files = self.session_files()
+        self._learn_places(files)
         chats = self._ask(files, files, lambda db, profile: self.meetings.chats(db, now))
         talks = self.meetings.talks(chats, now)
         self._ask(files, talks, lambda db, profile: [self.meetings.follow(db, chat, now) for chat in talks[profile]])
@@ -510,6 +515,10 @@ class Records:
         guests = {profile for meeting in meetings for profile, _ in meeting.sessions}
         self._ask(files, guests, lambda db, profile: [self.meetings.listen(db, profile, meeting, now) for meeting in meetings])
         return meetings
+
+    def _learn_places(self, files):
+        self._ask(files, files, self.meetings.learn)
+        self.meetings.use_places()
 
     @staticmethod
     def _ask(files, profiles, question):
@@ -577,11 +586,15 @@ class Records:
         reason, gave_up = self._reason(comments, events, question) if stuck else ("", False)
         ticket = self.ticket_of(task["title"])
         base = self.config.jira_base_url.rstrip("/")
-        return {"id": card_id, "title": clean(task["title"], LONG), "ticket": ticket,
-                "question": self._question_text(question) if question else "", "reason": reason, "gave_up": gave_up,
-                "url": f"{base}/browse/{ticket}" if base and ticket else "",
-                "returned": sum(event["kind"] == "changes_requested" for event in events),
-                "timeline": self._timeline(events)}
+        shown = {"id": card_id, "title": clean(task["title"], LONG), "ticket": ticket,
+                 "question": self._question_text(question) if question else "", "reason": reason, "gave_up": gave_up,
+                 "url": f"{base}/browse/{ticket}" if base and ticket else "",
+                 "returned": sum(event["kind"] == "changes_requested" for event in events),
+                 "timeline": self._timeline(events)}
+        if not self.meetings.on:
+            return shown
+        self._learn_places(self.session_files())
+        return every_text(shown, self.meetings.hide)
 
     def _timeline(self, events):
         steps = []

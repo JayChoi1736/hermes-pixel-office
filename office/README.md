@@ -161,8 +161,8 @@ Set `meetings` in `office/config.json`:
   ends when none of its bots was active for 15 minutes.
 - The last meeting that ended stays for 10 minutes.
 - The chat of a participant has the id of its meeting in `jobs`.
-- Ids of chats, threads, and channels stay on the server. In a statement they are masked, like keys and tokens. The id of a
-  session can hold one of them, so `jobs` has a short hash instead of each id of a session or subagent. `/bot` takes this
+- Ids of chats, threads, and channels stay on the server. In every text, also in the title of a card, they are masked, like
+  keys and tokens. The id of a session can hold one of them, so `jobs` has a short hash instead of each id of a session or subagent. `/bot` takes this
   hash as its `session`.
 
 ### Alerts and quota
