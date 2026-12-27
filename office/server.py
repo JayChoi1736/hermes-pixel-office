@@ -56,9 +56,10 @@ class App:
             return 200, "application/json", self.state()
         if path == "/text":
             data = {"title": self.config.title, "language": self.config.language, "text": self.text}
-        elif path in ("/card", "/bot"):
+        elif path in ("/card", "/bot", "/statement"):
             try:
                 data = (self.records.card(first("id")) if path == "/card"
+                        else self.records.statement(first("meeting"), first("id")) if path == "/statement"
                         else {"activities": self.records.activities(first("profile"), query.get("session", []))})
             except sqlite3.Error:
                 return 503, "text/plain", b"busy"

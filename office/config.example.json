@@ -30,6 +30,15 @@
   "workshop": {
     "lead": ["workshop-channel"]
   },
+  "meetings": {
+    "start": "[MEETING]",
+    "result": "[MEETING RESULT]",
+    "conclusion": "Conclusion:",
+    "channel": "meeting-channel",
+    "participants": {"guest-1": "maker", "guest-2": "checker", "guest-3": "artist"}
+  },
+  "signals": "demo-data/signals.json",
+  "replay": true,
   "lan": {
     "enabled": false,
     "port": 8114,

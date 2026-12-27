@@ -135,6 +135,68 @@ the tenant, the line stays only if the file names both `board` and `tenant`.
 
 While a file is half written, the office uses its last complete version.
 
+## Read meetings, alerts, and past hand-offs
+
+The server can read three more things. Each is off until you set it, and `/state` then has one more entry. The page does
+not draw them yet.
+
+### Meetings
+
+Set `meetings` in `office/config.json`:
+
+| Setting | Meaning |
+|---|---|
+| `start` | How the card comment starts that opens a meeting. It also holds `thread_id=<id>` and `participants=<id>,<id>`. |
+| `result` | How the later comment starts that ends the meeting. The rest of its first line is the result. |
+| `conclusion` | How the line starts in which a bot says its conclusion |
+| `channel` | Id of a channel in which every thread is a meeting, also without a card |
+| `participants` | The ids that stand in `participants=`, each with its profile. Unknown ids are left out. |
+
+`start` and `result` belong together. You can use `channel` without them.
+
+- A statement is a finished answer that a bot gave in the thread of the meeting. Posts of people and scripts are not shown.
+- `meetings` in `/state` has the card, the start, the end, the result, the participants, and one line per statement: its first
+  plain sentence, in at most 80 characters, and its conclusion. `/statement?meeting=<id>&id=<id>` returns the full text.
+- A card meeting ends with its result, with the next meeting on the same card, or after 6 hours. A meeting without a card
+  ends when none of its bots was active for 15 minutes.
+- The last meeting that ended stays for 10 minutes.
+- The chat of a participant has the id of its meeting in `jobs`.
+- Ids of chats, threads, and channels stay on the server. In a statement they are masked, like keys and tokens.
+
+### Alerts and quota
+
+Set `signals` to a JSON file that another program of yours writes every few minutes:
+
+```json
+{
+  "updated": 1900000000,
+  "alerts": [
+    {"id": "backup", "kind": "job", "level": "critical", "title": "Nightly copy", "detail": "Failed twice.", "since": 1899990000}
+  ],
+  "gauges": [
+    {"id": "wren", "name": "Wren", "remaining_percent": 46, "reset_at": 1900200000, "checked_at": 1899999000}
+  ]
+}
+```
+
+| Field | Values |
+|---|---|
+| `updated`, `checked_at` | Seconds since 1970 |
+| `since`, `reset_at` | Seconds since 1970, or `null` if not known |
+| `kind` | `job` or `quota` |
+| `level` | `warning` or `critical` |
+| `remaining_percent` | Number from 0 to 100 |
+
+Every field is needed. `signals` in `/state` has the same content. If the file is missing or any part of it is damaged,
+both lists are empty and `updated` is `null`. `old` is `true` in that case and when `updated` is more than 20 minutes ago:
+the present state is then unknown, which is not the same as no alerts. Replace the file in one step, for example with a
+rename, so that the office never sees half of it.
+
+### Past hand-offs
+
+Set `replay` to `true`. `replay` in `/state` then has the hand-offs of the last 24 hours, at most the newest 50. Each has
+its time and how often its card had been returned by then. Loading the page still replays nothing.
+
 ## Open it on a phone
 
 The phone page is off by default. It is a second server with HTTPS and a password, for devices in your own network.
@@ -183,6 +245,9 @@ Every setting is optional. `--config FILE` selects another file, and relative fo
 | `marks` | see `config.example.json` | How a comment starts when it is a question, a decision, a hold, or a reason |
 | `runs` | off | `prefix`, `folder`, and `names` (run to display name) of [runs](#follow-a-run-of-cards) |
 | `workshop` | off | Profile to a list of chat ids in which you work on the bots themselves |
+| `meetings` | off | `start`, `result`, `conclusion`, `channel`, and `participants` of [meetings](#meetings) |
+| `signals` | off | File with [alerts and quota](#alerts-and-quota) |
+| `replay` | `false` | Whether `/state` has the [past hand-offs](#past-hand-offs) |
 | `lan` | off | `enabled`, `port` (`8114`), and `hosts` of the phone page |
 
 A chat in a channel of `workshop`, or in a thread of that channel, puts its bot in work clothes for as long as the chat
@@ -202,11 +267,12 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 
 ## What it reads and what it hides
 
-- The office opens every database read-only, and it only reads the state files of runs. No page can change a card, message
+- The office opens every database read-only, and it only reads the state files of runs and the file with alerts. No page can change a card, message
   a bot, or run a command.
 - From a session it uses only the names of the tools, and turns them into words such as "Reading code". Commands, file
-  contents, tool arguments, and tool output stay in the database.
-- Card text that looks like a key, a token, or a password is masked. The rules know common formats only, so do not put
+  contents, tool arguments, and tool output stay in the database. If you set `meetings`, it also uses the answers that the
+  bots gave there.
+- Text of cards, meetings, and alerts that looks like a key, a token, or a password is masked. The rules know common formats only, so do not put
   secrets on cards.
 - The page loads nothing from other sites.
 - A missing or locked database leaves that board or bot empty until it can be read again.
