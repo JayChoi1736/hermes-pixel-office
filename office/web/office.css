@@ -20,6 +20,29 @@ header label{display:flex;align-items:center;gap:6px;color:var(--dim);cursor:poi
 #idle:focus-visible{outline:3px solid #fff;outline-offset:1px}
 #ask{padding:3px 10px;background:#7a1f1c;border:2px solid var(--red);color:#fff;font-weight:bold}
 
+/* Open alerts: orange with stepped corners, where the questions are a red box. */
+#alerts{--sign:#ffa62b;margin:3px;padding:2px 8px;border:0;background:var(--sign);box-shadow:0 -3px var(--sign),0 3px var(--sign),-3px 0 var(--sign),3px 0 var(--sign);
+  color:#1a1423;font-weight:bold}
+#alerts.unknown{--sign:#5c5270;color:#fff}
+#alerts:focus-visible{outline-offset:4px}
+
+/* AI quota. The script hangs the gauges on the wall above the door, or leaves them as a row below the header. */
+#gauges{position:absolute;z-index:1}
+#gauges.row{position:static;display:flex;gap:6px;padding:4px 12px;overflow-x:auto;border-bottom:2px solid #3a2f4b;--h:34px}
+.row .gauge{flex:1 0 98px;max-width:200px}
+.gauge{--level:#5fce7a;display:grid;grid-template:1fr auto/1fr auto;align-items:center;gap:0 4px;width:100%;height:calc(var(--h) - 1px);
+  padding:0 4px 2px;border:0;background:#1b1328;text-align:left;font-size:clamp(11px,calc(var(--h)*.42),16px);line-height:1}
+.gauge.low{--level:#ffd23f}
+.gauge.critical{--level:#ff5a4f}
+.gauge:hover{background:#2a2038}
+.gauge:focus-visible{outline-offset:-3px}
+.gauge .name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.gauge .left{color:var(--level);font-weight:bold}
+.gauge .bar{grid-column:1/-1;height:clamp(5px,calc(var(--h)*.26),12px);border:1px solid #6b5c86;background:#0f0a18}
+.gauge .bar i{display:block;height:100%;background:var(--level)}
+.gauge .checked{grid-column:1/-1;overflow:hidden;font-size:max(9px,.7em);white-space:nowrap}
+.gauge.old,.gauge.old .left{color:#9d94ad}
+
 #scene{position:relative;overflow:hidden}
 canvas{position:absolute;left:0;top:0;image-rendering:pixelated}
 #moving{pointer-events:none;z-index:3}
@@ -185,6 +208,8 @@ i.blocked,.blocked>i,i.question,.question>i{background:#e0241b!important}
 #panel li{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid #3a2f4b}
 #panel small{font-size:inherit;color:var(--dim)}
 #panel li small{flex:none;max-width:50%;text-align:right}
+#panel .alert{color:#ffa62b}
+#panel .alert.critical{color:var(--red)}
 #panel .quote{margin:0;padding:10px;background:#1a1423;white-space:pre-wrap}
 #panel a,#panel .link{color:#9fd0ff;text-decoration:underline}
 #panel .link{padding:0;border:0;background:none;text-align:left}

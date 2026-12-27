@@ -47,6 +47,12 @@ export function sync(container, items, keyOf, create, update) {
   if (focused !== document.activeElement && container.contains(focused)) focused.focus({ preventScroll: true });
 }
 
+export function facts(body, rows) {
+  const list = make("dl");
+  for (const [name, value] of rows) list.append(make("dt", "", say(name)), make("dd", "", value));
+  body.append(list);
+}
+
 export function setText(element, text) {
   if (element.textContent !== text) element.textContent = text;
 }
