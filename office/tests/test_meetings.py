@@ -158,6 +158,42 @@ class CardMeetings(OfficeCase):
         for secret in (key, SNOWFLAKE, thread, "meeting-channel", "guest-"):
             self.assertNotIn(secret, json.dumps([shown, texts]))
 
+    def said(self, meeting, text):
+        """What /state and /statement show of this answer."""
+        self.clock.sleep(1)
+        speak(self.demo, meeting, "maker", text)
+        shown = self.only()
+        said = shown["statements"][-1]
+        return said, self.records.statement(shown["id"], said["id"])
+
+    def test_a_long_statement_keeps_its_end(self):
+        meeting, key = open_meeting(self.demo, self.idea), "sk-" + "demo" * 6
+        for story in ("", "One more word about lanterns. " * 1000):
+            with self.subTest(length=len(story)):
+                text = f"It folds flat. {story}\nThe last reason.\nThe key is {{}}\nConclusion: yes"
+                said, full = self.said(meeting, text.format(key))
+                self.assertEqual((said["gist"], said["conclusion"]), ("It folds flat.", "yes"))
+                self.assertEqual((full["text"], full["conclusion"]), (text.format(MASK), "yes"))
+
+    def test_no_place_in_a_long_statement_splits_a_key_or_an_id(self):
+        meeting = open_meeting(self.demo, self.idea)
+        thread = self.thread("maker", meeting["sessions"]["maker"])
+        for secret in ("sk-" + "demo" * 6, thread, SNOWFLAKE):
+            for place in (20_000, 24_000):
+                with self.subTest(secret=secret[:3], place=place):
+                    before = ("word " * place)[:place - len(secret) // 2 - 1] + " "
+                    _, full = self.said(meeting, f"{before}{secret} and more.\nConclusion: yes")
+                    self.assertEqual(full["text"], f"{before}{MASK} and more.\nConclusion: yes")
+
+    def test_a_place_that_gets_known_later_is_masked_in_an_old_statement(self):
+        meeting = open_meeting(self.demo, self.idea)
+        said, full = self.said(meeting, "Look into cafe-7002 first.")
+        self.assertEqual((said["gist"], full["text"]), ("Look into cafe-7002 first.",) * 2)
+        self.demo.chat("artist", "discord", "elsewhere", place="cafe-7002")
+        shown = self.only()
+        [said] = shown["statements"]
+        self.assertEqual((said["gist"], self.records.statement(shown["id"], said["id"])["text"]), (f"Look into {MASK} first.",) * 2)
+
     def test_the_chat_of_a_participant_is_marked(self):
         self.demo.chat("maker", "discord", "cafe", place="cafe-7002")
         open_meeting(self.demo, self.idea)

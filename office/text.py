@@ -23,10 +23,14 @@ NAMED = re.compile(     # whatever follows a word that announces a secret
 LOGIN = re.compile(r"(://[^\s/:@]{0,99}:)[^\s/@]{1,200}(?=@)")       # https://name:password@host
 
 
+def masked(text):
+    """All of `text`, with a mask for anything that looks like a key."""
+    return LOGIN.sub(rf"\1{MASK}", NAMED.sub(rf"\1{MASK}", KEY.sub(MASK, text))).strip()
+
+
 def clean(text, limit):
     """Card text for display: anything that looks like a key is masked, then the text is cut to `limit`."""
-    text = (text or "")[:limit + 4000]      # no page shows more, and a very long comment must not cost seconds
-    return cut(LOGIN.sub(rf"\1{MASK}", NAMED.sub(rf"\1{MASK}", KEY.sub(MASK, text))).strip(), limit)
+    return cut(masked((text or "")[:limit + 4000]), limit)      # a very long comment must not cost seconds
 
 
 def cut(text, limit):
@@ -91,7 +95,7 @@ SENTENCE_END = re.compile(
     rf"|(?:(?<=[^\W\d][.])|(?<=[)\]\"'%][.])|(?<=[!?])){CLOSERS}(?=[가-힣ぁ-ヿ一-鿿]){GOES_ON}"
     rf"|(?:(?<=[^\W\dA-Z][.])|(?<=[!?])){CLOSERS}(?=[A-Z](?:[a-z]|['’\s]))"
     rf"|(?:(?<=[。！？])|(?<=[다요죠까][.!?])){CLOSERS}(?=\w){GOES_ON}")
-LITERAL = re.compile(r"`[^`\n]+`|\w+://[^\s)]*[^\s.!?。！？…)\]\"']")        # code and addresses hold no end of a sentence
+LITERAL = re.compile(r"`[^`\n]+`|\b\w+://[^\s)]*[^\s.!?。！？…)\]\"']")        # code and addresses hold no end of a sentence
 MARKS = ".!?。！？…"
 HELD = {ord(mark): 0xE000 + place for place, mark in enumerate(MARKS)}
 FREED = {held: mark for mark, held in HELD.items()}

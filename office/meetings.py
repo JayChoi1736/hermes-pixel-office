@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from .text import clean, conclusion_of, cut, gist, id_filter, reference
+from .text import clean, conclusion_of, cut, gist, id_filter, masked, reference
 
 KEEP_SECONDS = 600              # how long the last meeting stays after its end
 SILENT_SECONDS = 900            # a meeting without a card is over when nobody was active for this long
@@ -62,11 +62,6 @@ class Meeting:
                 "statements": [{key: value for key, value in said.items() if key != "text"} for said in self.statements]}
 
 
-@lru_cache(maxsize=512)
-def _summary(text, mark):
-    return gist(text, mark), conclusion_of(text, mark)
-
-
 class Meetings:
     def __init__(self, settings, name, hidden):
         self.settings, self.name, self.hidden = settings, name, hidden
@@ -74,8 +69,9 @@ class Meetings:
         self.names = {guest: name(profile) for guest, profile in settings.participants.items()}
         self.threads = {}       # board -> threads of its card meetings, also while the board cannot be read
         self.places = {}        # bot -> ids of the channels and threads that it chats in, also while its database cannot be read
+        self.known = None       # the places that hide() and read() mask
         self.seen, self.seen_at = {}, 0         # thread -> the latest meetings without a card in it, see _sittings()
-        self.hide = id_filter(self.names, (settings.channel,))
+        self.use_places()
 
     def learn(self, db, profile):
         """Remembers the places of this bot. A name like "general" could be any word, so only an id with a digit counts."""
@@ -83,8 +79,20 @@ class Meetings:
                                 if place and len(str(place)) > 4 and re.search(r"\d", str(place))}
 
     def use_places(self):
-        """From now on hide() masks every place that is known."""
-        self.hide = id_filter(self.names, set().union((self.settings.channel,), *self.threads.values(), *self.places.values()))
+        """From now on hide() masks every place that is known. What read() remembers was masked with the places from
+        before, so a change in them starts it anew."""
+        known = set().union((self.settings.channel,), *self.threads.values(), *self.places.values())
+        if known == self.known:
+            return
+        hide, mark = id_filter(self.names, known), self.settings.conclusion
+
+        @lru_cache(maxsize=512)
+        def read(content):
+            """The full text, the gist and the conclusion of a statement. Masked first, so that no cut splits a key."""
+            text = hide(masked(content))
+            return text, gist(text, mark), conclusion_of(text, mark)
+
+        self.known, self.hide, self.read = known, hide, read
 
     def _safe(self, text, limit):
         return cut(self.hide(clean(text, TEXT)), limit)
@@ -217,8 +225,7 @@ class Meetings:
             if who != profile:
                 continue
             for row in db.execute(SAID, (session, meeting.heard, until)):
-                text = self._safe(str(row["content"]), TEXT)
-                first, conclusion = _summary(text, self.settings.conclusion)
+                text, first, conclusion = self.read(str(row["content"]))
                 meeting.statements.append({"id": f"{profile}:{row['id']}", "who": profile, "at": row["timestamp"], "gist": first,
                                            "conclusion": conclusion, "text": text})
         meeting.statements.sort(key=lambda said: (said["at"], said["who"]))
