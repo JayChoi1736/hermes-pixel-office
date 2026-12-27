@@ -189,7 +189,9 @@ A chat in a channel of `workshop`, or in a thread of that channel, puts its bot 
 counts as a job. The hammer swings while the bot uses `write_file`, `patch`, `skill_manage`, `cronjob_manage`, or
 `discord_admin`, and stops when it calls another tool or answers. When one answer calls several tools, the first one
 without a result counts, and of a bundle that goes through `tool_call` the first name, because Hermes does not record
-which of them runs. The page never gets the chat ids.
+which of them runs. When a bot has several such chats at once, the newest record of them all decides about the hammer.
+Its chats in other places neither start nor stop it. A bot in work clothes always has a desk: when twelve workers fill
+its area, it sits at a thirteenth for that time. The page never gets the chat ids.
 
 ![Olive in work clothes swings a hammer](workshop.gif)
 

@@ -7,6 +7,7 @@ import * as art from "./scene.js";
 const POLL_MS = 2000;
 const MAX_PLAYS = 3;                // hand-offs that may be on their way at the same time; the rest apply at once
 const MAX_SEATS = 12;               // workers in one team area; more jobs are behind the "+N" next to the name
+const WORKSHOP_SEATS = MAX_SEATS + 1;       // a bot in work clothes gets the seat after them, so that a full area cannot hide it
 const STAGES = ["waiting", "development", "review", "done"];
 const PAPERS = ["#f2c14e", "#7fc8f8", "#a8e6a1", "#ff9aa2", "#cdb4f6", "#ffb677", "#8fe3d9", "#e6e6a8"];
 // What a bot without work does now and then: how long, and where its people stand. A nap happens at the own desk.
@@ -106,8 +107,8 @@ function join(profile, seat, { atDesk = false, errand = "" } = {}) {
   return person;
 }
 
-/** The first seat that nobody else has, still sits in, or brings a returned paper to. */
-function freeSeat(profile, person) {
+/** The first of these seats that nobody else has, still sits in, or brings a returned paper to. */
+function freeSeat(profile, person, seats = MAX_SEATS) {
   const taken = new Set();
   for (const other of people) {
     if (other.profile !== profile || other === person) continue;
@@ -115,14 +116,22 @@ function freeSeat(profile, person) {
     if (other.place === "desk") taken.add(other.sits);
     taken.add(other.returnsTo);
   }
-  for (let seat = 0; seat < MAX_SEATS; seat++) if (!taken.has(seat)) return seat;
+  for (let seat = 0; seat < seats; seat++) if (!taken.has(seat)) return seat;
   return undefined;
 }
 
 /** One worker per job, each in a seat it keeps. A bot without a job has one resting character. */
 function seatPeople(first) {
   const jobs = new Map(office.jobs.map((job) => [job.id, job]));
-  for (const person of people) person.job = jobs.get(person.job?.id) ?? null;
+  for (const person of people) {
+    person.job = jobs.get(person.job?.id) ?? null;
+    // The seat after the others is for work clothes only. Without them its job waits behind "+N" like any other.
+    if (person.seat >= MAX_SEATS && !person.job?.workshop && !person.leaving) {
+      const seat = freeSeat(person.profile, person);
+      if (seat === undefined) Object.assign(person, { job: null, leaving: true });
+      else person.seat = seat;
+    }
+  }
   const visitors = [...office.jobs].sort((a, b) => a.profile.localeCompare(b.profile));
   for (const { profile, name } of [...office.residents, ...visitors])
     if (!teams.has(profile)) teams.set(profile, { profile, name, look: art.looksOf(profile, teams.size), seats: 1 });
@@ -131,7 +140,8 @@ function seatPeople(first) {
   for (const job of office.jobs) {
     if (given.has(job.id)) continue;
     const carrier = job.card && present(job.profile).find((person) => person.errand === job.card);
-    const free = carrier || restingOf(job.profile), seat = free?.seat ?? freeSeat(job.profile);
+    const free = carrier || restingOf(job.profile);
+    const seat = free?.seat ?? freeSeat(job.profile, undefined, job.workshop ? WORKSHOP_SEATS : MAX_SEATS);
     if (seat === undefined) continue;
     Object.assign(free ?? join(job.profile, seat, { atDesk: first }), { job, seat, errand: "" });
   }
