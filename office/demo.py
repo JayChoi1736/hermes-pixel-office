@@ -29,9 +29,10 @@ CREATE TABLE task_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, 
 """
 SESSION_TABLES = """
 CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, title TEXT, parent_session_id TEXT, started_at REAL,
-  ended_at REAL, last_activity_at REAL, last_activity_description TEXT, chat_id TEXT, origin_json TEXT);
+  ended_at REAL, last_activity_at REAL, last_activity_description TEXT, chat_id TEXT, origin_json TEXT,
+  thread_id TEXT);
 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, tool_name TEXT,
-  timestamp REAL, tool_calls TEXT, tool_call_id TEXT);
+  timestamp REAL, tool_calls TEXT, tool_call_id TEXT, finish_reason TEXT);
 """
 
 
@@ -159,8 +160,24 @@ class Demo:
     def chat(self, profile, source, session, title="", place=None, parent=None):
         """`place` is the channel or thread of the chat, and `parent` the channel of that thread."""
         now, origin = self.clock(), json.dumps({"chat_id": place, "parent_chat_id": parent})
-        self.on_profile(profile, ("INSERT INTO sessions VALUES (?,?,?,NULL,?,NULL,?,'starting new turn',?,?)",
-                                  (session, source, title, now, now, place, origin)))
+        self.on_profile(profile, ("INSERT INTO sessions VALUES (?,?,?,NULL,?,NULL,?,'starting new turn',?,?,?)",
+                                  (session, source, title, now, now, place, origin, place if parent else None)))
+
+    def say(self, profile, session, text):
+        """A finished answer of the bot."""
+        now = self.clock()
+        self.on_profile(profile, ("UPDATE sessions SET last_activity_at=?, last_activity_description='receiving stream response' WHERE id=?",
+                                  (now, session)),
+                        ("INSERT INTO messages (session_id, role, content, timestamp, finish_reason) VALUES (?,'assistant',?,?,'stop')",
+                         (session, text, now)))
+
+    def signals(self, **changes):
+        """Writes signals.json, which tells about alerts and quota. What is not in `changes` stays as it is."""
+        path = self.root / "signals.json"
+        old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"alerts": [], "gauges": []}
+        draft = path.with_suffix(".tmp")
+        draft.write_text(json.dumps({**old, "updated": int(self.clock()), **changes}), encoding="utf-8")
+        draft.replace(path)
 
     def call(self, profile, session, *tools):
         """The bot asks for these tools. Each runs until `tool` writes its result."""
@@ -168,8 +185,8 @@ class Demo:
         calls = [{"id": f"{session}-{tool}", "function": {"name": tool, "arguments": "never shown"}} for tool in tools]
         self.on_profile(profile, ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id=?",
                                   (now, f"executing tool: {tools[0]}", session)),
-                        ("INSERT INTO messages (session_id, role, content, timestamp, tool_calls) "
-                         "VALUES (?,'assistant','never shown',?,?)", (session, now, json.dumps(calls))))
+                        ("INSERT INTO messages (session_id, role, content, timestamp, tool_calls, finish_reason) "
+                         "VALUES (?,'assistant','never shown',?,?,'tool_calls')", (session, now, json.dumps(calls))))
 
     def tool(self, profile, session, tool):
         now = self.clock()
@@ -185,7 +202,7 @@ class Demo:
     def helper(self, card, tool):
         (profile, parent), now = self.sessions[card], self.clock()
         session = f"demo-helper-{next(self.numbers)}"
-        self.on_profile(profile, ("INSERT INTO sessions VALUES (?,'subagent','',?,?,NULL,?,?,NULL,NULL)",
+        self.on_profile(profile, ("INSERT INTO sessions VALUES (?,'subagent','',?,?,NULL,?,?,NULL,NULL,NULL)",
                                   (session, parent, now, now, f"tool running: {tool}")))
         return profile, session
 
@@ -232,6 +249,8 @@ class Demo:
         for path in self.root.glob("profiles/*/state.db"):
             self.on_profile(path.parent.name, ("UPDATE sessions SET last_activity_at=? WHERE ended_at IS NULL",
                                                (self.clock(),)))
+        if (self.root / "signals.json").exists():
+            self.signals()
 
 
 QUESTION = """[QUESTION]
@@ -420,7 +439,13 @@ def day(demo: Demo):
         card = demo.card(slug, title, "maker")
         for returned in (False, True):
             demo.start(card, "maker")
-            for tool in ("read_file", "patch", "terminal"):
+            demo.work(card, "read_file")
+            yield 4
+            demo.work(card, "delegate_task")
+            helpers = send_helpers(demo, card)
+            yield 8
+            dismiss(demo, helpers)
+            for tool in ("patch", "terminal"):
                 demo.work(card, tool)
                 yield 4
             demo.request_review(card, "checker")
@@ -452,6 +477,106 @@ def workshop(demo: Demo):
         yield 60
 
 
+GUESTS = {"maker": "guest-1", "checker": "guest-2", "artist": "guest-3"}        # as in config.example.json
+TALK = {
+    "maker": "**Two evenings of work.**\n\n- The old lantern frame fits, so nothing has to be ordered.\n- One bot can do it alone."
+             "\n\nConclusion: yes",
+    "checker": "I can only check it if the card says how bright is bright enough. A number in the card is enough for me.\n\n"
+               "Conclusion: owner decides",
+    "artist": "Guests walk past the dark corner today. A lantern there is what they would notice first.\n\nConclusion: yes",
+    "scout": "The harbour shop has the same paper in blue. It costs a little less.",
+    "writer": "Blue goes well with the tide clock. I will put it on the list.",
+}
+
+
+def open_meeting(demo: Demo, card):
+    """A meeting on a card, with everybody of GUESTS. Returns it for speak() and close_meeting()."""
+    thread = f"meeting-thread-{next(demo.numbers)}"
+    demo.comment(card, f"[MEETING] thread_id={thread} participants={','.join(GUESTS.values())}")
+    return {"card": card, **join(demo, thread, GUESTS)}
+
+
+def open_talk(demo: Demo, profiles=("scout", "writer")):
+    """A meeting that people start in the meeting channel, without a card."""
+    return {"card": None, **join(demo, f"meeting-thread-{next(demo.numbers)}", profiles)}
+
+
+def join(demo: Demo, thread, profiles):
+    number = next(demo.numbers)         # like Hermes, a session is not named after its thread
+    sessions = {profile: f"demo-meeting-{number}-{profile}" for profile in profiles}
+    for profile, session in sessions.items():
+        demo.chat(profile, "discord", session, place=thread, parent="meeting-channel")
+    return {"sessions": sessions}
+
+
+def speak(demo: Demo, meeting, profile, text=""):
+    demo.say(profile, meeting["sessions"][profile], text or TALK[profile])
+
+
+def close_meeting(demo: Demo, meeting, verdict="yes: 2 of 3 for it"):
+    if meeting["card"]:
+        demo.comment(meeting["card"], f"[MEETING RESULT] {verdict}")
+    for profile, session in meeting["sessions"].items():
+        demo.end_session(profile, session)
+
+
+def set_gauges(demo: Demo, robin=82, wren=46):
+    now = int(demo.clock())
+    demo.signals(gauges=[{"id": name.lower(), "name": name, "remaining_percent": left, "reset_at": now + 3 * 86400, "checked_at": now}
+                         for name, left in (("Robin", robin), ("Wren", wren))])
+
+
+def set_alerts(demo: Demo, *names):
+    """Opens the alerts with these names of ALERTS and closes all others."""
+    path = demo.root / "signals.json"
+    since = {alert["id"]: alert["since"] for alert in json.loads(path.read_text(encoding="utf-8"))["alerts"]} if path.exists() else {}
+    demo.signals(alerts=[{"id": name, **ALERTS[name], "since": since.get(name, int(demo.clock()))} for name in names])
+
+
+ALERTS = {
+    "backup": {"kind": "job", "level": "critical", "title": "Nightly copy of the recipes", "detail": "The job failed twice."},
+    "wren": {"kind": "quota", "level": "warning", "title": "Wren is running low", "detail": "15% left"},
+}
+
+
+def send_helpers(demo: Demo, card, tools=("web_search", "read_file")):
+    """Subagents of the bot that works on `card`. Returns them for dismiss()."""
+    return [demo.helper(card, tool) for tool in tools]
+
+
+def dismiss(demo: Demo, helpers):
+    for profile, session in helpers:
+        demo.end_session(profile, session)
+
+
+def meetings(demo: Demo):
+    """The bots meet about a new idea, and now and then without a card. Yields the pauses."""
+    for number in itertools.count():
+        yield 20
+        if number % 6 == 1:     # its thread stays open for 15 minutes after the last word
+            meeting = open_talk(demo)
+        else:
+            idea = demo.card("tide-clock", "Idea: a paper lantern for the dark corner", "scout", "triage")
+            meeting = open_meeting(demo, idea)
+        for profile in meeting["sessions"]:
+            yield 8
+            speak(demo, meeting, profile)
+        yield 10
+        close_meeting(demo, meeting)
+        yield 180
+        if meeting["card"]:
+            demo.set(meeting["card"], status="archived")
+
+
+def weather(demo: Demo):
+    """Alerts open and close, and the quota goes down until it is renewed. Yields the pauses."""
+    while True:
+        for left, alerts in ((82, ()), (64, ("backup",)), (15, ("backup", "wren")), (3, ("wren",))):
+            set_gauges(demo, wren=left)
+            set_alerts(demo, *alerts)
+            yield 45
+
+
 def main():
     parser = argparse.ArgumentParser(prog="python3 -m office.demo", description=__doc__.splitlines()[0])
     parser.add_argument("--crowd", action="store_true", help="about 20 characters and 60 cards")
@@ -463,6 +588,8 @@ def main():
     demo = Demo(root)
     fill(demo, options.crowd)
     market = fill_runs(demo)
+    set_gauges(demo)
+    set_alerts(demo)
     if options.busy:
         fill_one_team(demo, options.busy)
     print(f"Invented office written to {root}", flush=True)
@@ -470,7 +597,7 @@ def main():
         return
     print("A working day is playing. Press Ctrl-C to stop.", flush=True)
     try:
-        for pause in together(day(demo), travel(demo, market), workshop(demo)):
+        for pause in together(day(demo), travel(demo, market), workshop(demo), meetings(demo), weather(demo)):
             demo.keep_alive()
             time.sleep(pause)
     except KeyboardInterrupt:

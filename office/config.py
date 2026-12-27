@@ -40,7 +40,18 @@ class Runs:
     names: dict = field(default_factory=dict)
 
 
-NESTED = (Marks, Lan, Runs)
+@dataclass(frozen=True)
+class Meetings:
+    """How the card comments start that open and close a meeting, how the line with a conclusion starts, the channel with
+    the meetings that have no card, and which profile each id in `participants=` is."""
+    start: str = ""
+    result: str = ""
+    conclusion: str = ""
+    channel: str = ""
+    participants: dict = field(default_factory=dict)
+
+
+NESTED = (Marks, Lan, Runs, Meetings)
 
 
 @dataclass(frozen=True)
@@ -61,6 +72,9 @@ class Config:
     lan: Lan = Lan()
     runs: Runs = Runs()
     workshop: dict = field(default_factory=dict)
+    meetings: Meetings = Meetings()
+    signals: str = ""
+    replay: bool = False
 
 
 def _expect(ok, message):
@@ -102,7 +116,10 @@ def load(path: Path | None) -> Config:
     runs = Runs(**_checked(Runs, data.pop("runs", {}), "runs"))
     if runs.folder:
         runs = replace(runs, folder=str(folder / Path(runs.folder).expanduser()))
-    config = Config(folder=folder, hermes_home=home, boards_dir=boards, marks=marks, lan=lan, runs=runs, **data)
+    meetings = Meetings(**_checked(Meetings, data.pop("meetings", {}), "meetings"))
+    if data.get("signals"):
+        data["signals"] = str(folder / Path(data["signals"]).expanduser())
+    config = Config(folder=folder, hermes_home=home, boards_dir=boards, marks=marks, lan=lan, runs=runs, meetings=meetings, **data)
 
     _expect(config.language in LANGUAGES, f"language must be one of {', '.join(LANGUAGES)}")
     _expect(0 <= config.port < 65536 and 0 <= lan.port < 65536, "a port must be between 0 and 65535")
@@ -119,6 +136,10 @@ def load(path: Path | None) -> Config:
     _expect(all(isinstance(name, str) and name for name in runs.names.values()), "runs.names must map run to name")
     _expect(all(isinstance(chats, list) and all(isinstance(chat, str) and chat for chat in chats)
                 for chats in config.workshop.values()), 'workshop must look like {"profile": ["chat id"]}')
+    _expect(bool(meetings.start) == bool(meetings.result), "meetings.start and meetings.result belong together")
+    _expect(meetings.start or meetings.channel or meetings == Meetings(), "meetings needs start and result, or channel")
+    _expect(all(isinstance(name, str) and name for name in meetings.participants.values()),
+            "meetings.participants must map id to profile")
     _expect(all(re.fullmatch(r"[A-Za-z0-9.-]+", host) for host in lan.hosts),
             "lan.hosts entries are host names or IPv4 addresses, without port and without https://")
     _expect(lan.hosts or not lan.enabled, "lan.hosts must name this computer when lan.enabled is true")

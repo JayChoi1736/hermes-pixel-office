@@ -68,7 +68,7 @@ class LocalPage(ServerCase):
         self.assertEqual(self.ask("GET", "http://[").status, 400)
 
     def test_unknown_things_are_not_found(self):
-        for path in ("/login", "/config.json", "/../config.json", "/%2e%2e/config.py", "/card?id=shop/none", "/card?id=../x/y"):
+        for path in ("/login", "/config.json", "/../config.json", "/%2e%2e/config.py", "/card?id=shop/none", "/card?id=../x/y", "/statement?meeting=a&id=b"):
             self.assertEqual(self.ask("GET", path).status, 404, path)
 
 
@@ -96,7 +96,7 @@ class LanPage(ServerCase):
 
     def test_nothing_but_the_login_form_without_a_session(self):
         self.assertEqual(self.ask("GET", "/").headers["Location"], "/login")
-        for path in ("/state", "/text", *(set(FILES) - {"/"}), "/card?id=a/b", "/bot?profile=maker", "/x"):
+        for path in ("/state", "/text", *(set(FILES) - {"/"}), "/card?id=a/b", "/bot?profile=maker", "/statement?meeting=a&id=b", "/x"):
             answer = self.ask("GET", path)
             self.assertEqual((answer.status, answer.text), (401, "login needed"), path)
             self.assertEqual(self.ask("GET", path, Cookie=f"{COOKIE}=guess").status, 401, path)

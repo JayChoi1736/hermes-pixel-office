@@ -1,7 +1,8 @@
 """Reads Hermes boards and session databases, always read-only, and turns them into what the page shows.
 
 Nothing here writes, and nothing here returns command text, tool arguments, tool output or file contents: from a
-session only the tool's name leaves this module, translated into one of a few activities.
+session only the tool's name leaves this module, translated into one of a few activities. The exception are the answers
+that a bot gives in a meeting, if the settings name one (meetings.py).
 """
 from __future__ import annotations
 
@@ -13,13 +14,17 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import signals
 from .config import Config
+from .meetings import Meetings
 from .runs import COLUMNS, Runs
+from .text import MASK, clean, cut, every_text, reference     # noqa: F401 (MASK is part of what this module offers)
 
 DONE_SECONDS = 24 * 3600       # how long a finished card stays on the wall
 ACTIVE_SECONDS = 300           # a session without a sign of life for this long is not shown as working
 HANDOFF_SECONDS = 900          # how far back a page that was in the background can catch up
 HANDOFF_ROWS = 3000            # and at most this many event rows per board, so that the read stays short
+REPLAY_SECONDS, REPLAYS = 24 * 3600, 50         # how far back, and how many, hand-offs somebody can see again
 LONG = 4000                    # no real title or question is this long; the page itself shortens what it writes on a paper
 
 WAITING = ("blocked", "ready", "todo", "scheduled", "triage")   # also the order on the wall
@@ -65,31 +70,6 @@ WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent') AND (s.chat_id IN ({p
 ACTIVITY_PREFIX = (("web_", "research"), ("browser", "research"), ("kanban_", "card"), ("mcp__github__", "github"))
 TOOL_RUNNING = re.compile(r"(?:tool running|executing tool|sequential tool running \(\d+s\)|"
                           r"executing \d+ tools concurrently|concurrent tools running \(\d+s, \d+ remaining): ([\w-]+)")
-
-MASK = "••••••"
-KEY = re.compile(       # shapes that are a key wherever they appear
-    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)"
-    r"|\b(?:gh[pousr]_|github[_]pat[_]|glpat-|sk-|[prs]k_(?:live|test)_|whsec_|xox[a-z]-|xapp-|hf_|npm_|GOCSPX-|shp[a-z]{2}_"
-    r"|dop_v1_|ya29\.|ATATT|SG\.|AGE-SECRET-KEY-)[\w.=-]{8,}"
-    r"|\b(?:AKIA|ASIA)[0-9A-Z]{12,}|\bAIza[\w-]{20,}"
-    r"|(?<![\w-])eyJ[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?"
-    r"|\b[\w-]{23,28}\.[\w-]{6,7}\.[\w-]{27,}|\b\d{8,10}:[\w-]{30,}"
-    r"|(?<=hooks\.slack\.com/services/)[\w/]+|(?<=/api/webhooks/)[\w/-]+"
-    r"|\b(?:0x)?[0-9a-fA-F]{64,}\b"
-    r"|(?<!\w)(?=\w*[a-z])(?=\w*[A-Z])(?=\w*\d)\w{32,}"
-    r"|(?<![\w+/])[A-Za-z0-9+/]{40,}={1,2}", re.S)
-NAMED = re.compile(     # whatever follows a word that announces a secret
-    r"(?i)((?:password|passwd|passphrase|pwd|secret|token|credential|(?:api|access|private)[ _-]?key|authorization|비밀번호|암호)"
-    r"[\w-]{0,30}[\"']?\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?|\bbearer\s+|--[\w-]{0,30}(?:password|token|secret|key)\s+)"
-    r"(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|[^\s\"';]{5,}[^\s\"',;])")
-LOGIN = re.compile(r"(://[^\s/:@]{0,99}:)[^\s/@]{1,200}(?=@)")       # https://name:password@host
-
-
-def clean(text, limit):
-    """Card text for display: anything that looks like a key is masked, then the text is cut to `limit`."""
-    text = (text or "")[:limit + 4000]      # no page shows more, and a very long comment must not cost seconds
-    text = LOGIN.sub(rf"\1{MASK}", NAMED.sub(rf"\1{MASK}", KEY.sub(MASK, text))).strip()
-    return text if len(text) <= limit else text[:limit].rstrip() + "…"
 
 
 def activity_of(tool):
@@ -157,6 +137,7 @@ class Records:
         self.config, self.clock = config, clock
         self.ticket = re.compile(config.ticket_pattern)
         self.runs = Runs(config.runs)
+        self.meetings = Meetings(config.meetings, self.name, config.hidden_profiles)
 
     # -- where things are ---------------------------------------------------------------------------------------
 
@@ -203,13 +184,16 @@ class Records:
 
     def state(self):
         now = self.clock()
-        boards, cards, runs, lines, handoffs, questions, cursors = [], [], [], [], [], [], {}
+        boards, cards, runs, lines, handoffs, questions, cursors, replay, booked = [], [], [], [], [], [], {}, [], []
         for board in self.boards():
             entry = {"slug": board.slug, "name": board.name, "color": board.color, "ok": True}
             boards.append(entry)
             try:
                 with read_only(board.path) as db:
                     part = self._board(db, board, now)
+                    if self.config.replay:
+                        replay += self._replay(db, board, now)
+                    booked += self.meetings.on_board(db, board.slug, now)
             except sqlite3.Error:
                 entry["ok"] = False     # a busy or broken board looks empty until the next poll
                 continue
@@ -223,9 +207,25 @@ class Records:
         cards.sort(key=lambda card: card.pop("order"))
         handoffs.sort(key=lambda item: item["at"])
         lines.sort(key=self._line_order)
-        return {"now": now, "stages": {stage: sum(card["stage"] == stage for card in cards) for stage in STAGES},
-                "boards": boards, "cards": cards, "jobs": self._jobs(runs, now), "handoffs": handoffs,
-                "cursors": cursors, "questions": questions, "lines": lines, "residents": self._residents(), "lead": self.config.lead}
+        jobs = self._jobs(runs, now)
+        more = {}               # only what the settings ask for
+        if self.config.replay:
+            more["replay"] = sorted(replay, key=lambda item: item["at"])[-REPLAYS:]
+        if self.config.signals:
+            more["signals"] = signals.read(self.config.signals, now)
+        if self.meetings.on:
+            meetings = self._meetings(booked, now)
+            self._mark_meetings(jobs, meetings)
+            more["meetings"] = [meeting.shown() for meeting in meetings]
+            self._hide_sessions(jobs)
+        state = {"now": now, "stages": {stage: sum(card["stage"] == stage for card in cards) for stage in STAGES},
+                 "boards": boards, "cards": cards, "jobs": jobs, "handoffs": handoffs,
+                 "cursors": cursors, "questions": questions, "lines": lines, "residents": self._residents(), "lead": self.config.lead,
+                 **more}
+        state = every_text(state, self.meetings.hide) if self.meetings.on else state
+        for line in state["lines"]:         # shortened last, because a part of an id is not masked
+            line["title"] = cut(line["title"], 60)
+        return state
 
     def _residents(self):
         names = dict(self.config.profiles)
@@ -246,7 +246,8 @@ class Records:
         cursor = db.execute("SELECT coalesce(max(id), 0) FROM task_events").fetchone()[0]
         questions = self._questions(db, board, [r for r in rows if r["status"] in STUCK])
         return {"cards": cards, "runs": runs, "statuses": statuses, "cursor": cursor, "questions": questions,
-                "handoffs": self._handoffs(db, board, cursor, now), "lines": self._lines(db, board, cards, questions, now)}
+                "handoffs": self._handoffs(db, board, cursor - HANDOFF_ROWS, now - HANDOFF_SECONDS),
+                "lines": self._lines(db, board, cards, questions, now)}
 
     def _card(self, board, row, run=None):
         who = run["profile"] if run else row["assignee"] or ""
@@ -265,7 +266,7 @@ class Records:
                 raise
             return []
         known, asked = {card["id"]: card for card in cards}, {question["card"] for question in questions}
-        return [{**run, "id": f"{board.slug}/{run['name']}", "board": board.slug, "title": clean(run["title"], 60),
+        return [{**run, "id": f"{board.slug}/{run['name']}", "board": board.slug, "title": clean(run["title"], LONG),
                  "final": f"{board.slug}/{run['final']}" if run["final"] else "",
                  "riders": [f"{board.slug}/{card}" for card in run["riders"]],
                  "stations": [self._station(board, place, known, asked) for place in run["stations"]]} for run in found]
@@ -323,14 +324,22 @@ class Records:
                 found["session"] = str(data.get("session_id") or "")
         return found
 
-    def _handoffs(self, db, board, cursor, now):
+    def _replay(self, db, board, now):
+        """The last hand-offs of the day, each with the number of times that its card had been returned by then."""
+        found = self._handoffs(db, board, 0, now - REPLAY_SECONDS, REPLAYS)
+        for item in found:
+            item["returned"] = db.execute("SELECT count(*) FROM task_events WHERE task_id=? AND id <= ? AND kind='changes_requested'",
+                                          (item["card"].partition("/")[2], item["event"])).fetchone()[0]
+        return found
+
+    def _handoffs(self, db, board, after, since, limit=-1):
         rows = db.execute(f"SELECT e.id, e.task_id, e.kind, e.payload, e.created_at, r.profile, t.title FROM task_events e "
                           f"LEFT JOIN task_runs r ON r.id = e.run_id LEFT JOIN tasks t ON t.id = e.task_id "
                           f"WHERE e.id > ? AND e.created_at > ? "
-                          f"AND e.kind IN ({','.join('?' * len(HANDOFFS))}) ORDER BY e.id",
-                          (cursor - HANDOFF_ROWS, now - HANDOFF_SECONDS, *HANDOFFS)).fetchall()
+                          f"AND e.kind IN ({','.join('?' * len(HANDOFFS))}) ORDER BY e.id DESC LIMIT ?",
+                          (after, since, *HANDOFFS, limit)).fetchall()
         found = []
-        for row in rows:
+        for row in reversed(rows):
             data, giver, taker = payload_of(row), row["profile"] or "", ""
             if row["kind"] == "review_requested":
                 giver, taker = data.get("implementer") or giver, data.get("reviewer") or ""
@@ -493,6 +502,70 @@ class Records:
                 "since": run["since"] if run else row["started_at"], "active": active, "card": run["card"] if run else None,
                 "source": "kanban" if run else row["source"], "session": row["id"] if row else "", "helpers": []}
 
+    # -- meetings -----------------------------------------------------------------------------------------------
+
+    def _meetings(self, booked, now):
+        """The meetings to show, with what everybody said."""
+        files = self.session_files()
+        self._learn_places(files)
+        chats = self._ask(files, files, lambda db, profile: self.meetings.chats(db, now))
+        talks = self.meetings.talks(chats, now)
+        self._ask(files, talks, lambda db, profile: [self.meetings.follow(db, chat, now) for chat in talks[profile]])
+        meetings = self.meetings.shown(booked, chats, now)
+        guests = {profile for meeting in meetings for profile, _ in meeting.sessions}
+        self._ask(files, guests, lambda db, profile: [self.meetings.listen(db, profile, meeting, now) for meeting in meetings])
+        return meetings
+
+    def _learn_places(self, files):
+        self._ask(files, files, self.meetings.learn)
+        self.meetings.use_places()
+
+    @staticmethod
+    def _ask(files, profiles, question):
+        """Bot -> the answer of its database. A bot whose database cannot be read is left out."""
+        answers = {}
+        for profile in profiles:
+            try:
+                with read_only(files[profile]) as db:
+                    answers[profile] = question(db, profile)
+            except sqlite3.Error:
+                continue
+        return answers
+
+    @staticmethod
+    def _mark_meetings(jobs, meetings):
+        """Tells of a bot's chats, and of the seat they share, which meeting they are."""
+        places = {place: meeting.id for meeting in meetings for place in meeting.sessions}
+        for job in jobs:
+            for chat in job.get("chats", ()):
+                if (job["profile"], chat["session"]) in places:
+                    chat["meeting"] = places[job["profile"], chat["session"]]
+                    job.setdefault("meeting", chat["meeting"])
+
+    @staticmethod
+    def _hide_sessions(jobs):
+        """The last step before the page gets the jobs. activities() knows the session of a reference."""
+        for job in jobs:
+            for place in (job, *job.get("chats", ())):
+                place["session"] = place["session"] and reference(job["profile"], place["session"])
+            for helper in job["helpers"]:
+                helper["id"] = reference(job["profile"], helper["id"])
+
+    def statement(self, meeting_id, statement_id):
+        """The full text of one statement in a meeting that is still shown."""
+        now, booked = self.clock(), []
+        if not self.meetings.on:
+            return None
+        for board in self.boards():
+            try:
+                with read_only(board.path) as db:
+                    booked += self.meetings.on_board(db, board.slug, now)
+            except sqlite3.Error:
+                continue
+        return next(({"who": said["who"], "at": said["at"], "text": said["text"], "conclusion": said["conclusion"]}
+                     for meeting in self._meetings(booked, now) if meeting.id == meeting_id
+                     for said in meeting.statements if said["id"] == statement_id), None)
+
     # -- details for the panels ---------------------------------------------------------------------------------
 
     def card(self, card_id):
@@ -513,11 +586,15 @@ class Records:
         reason, gave_up = self._reason(comments, events, question) if stuck else ("", False)
         ticket = self.ticket_of(task["title"])
         base = self.config.jira_base_url.rstrip("/")
-        return {"id": card_id, "title": clean(task["title"], LONG), "ticket": ticket,
-                "question": self._question_text(question) if question else "", "reason": reason, "gave_up": gave_up,
-                "url": f"{base}/browse/{ticket}" if base and ticket else "",
-                "returned": sum(event["kind"] == "changes_requested" for event in events),
-                "timeline": self._timeline(events)}
+        shown = {"id": card_id, "title": clean(task["title"], LONG), "ticket": ticket,
+                 "question": self._question_text(question) if question else "", "reason": reason, "gave_up": gave_up,
+                 "url": f"{base}/browse/{ticket}" if base and ticket else "",
+                 "returned": sum(event["kind"] == "changes_requested" for event in events),
+                 "timeline": self._timeline(events)}
+        if not self.meetings.on:
+            return shown
+        self._learn_places(self.session_files())
+        return every_text(shown, self.meetings.hide)
 
     def _timeline(self, events):
         steps = []
@@ -578,9 +655,13 @@ class Records:
         if path is None:
             return []
         with read_only(path) as db:
-            sessions = sessions[:50] or [row["id"] for row in db.execute(
-                "SELECT id FROM sessions WHERE source != 'subagent' "
-                "ORDER BY coalesce(last_activity_at, started_at) DESC LIMIT 1")]
+            asked = sessions[:50]
+            if asked and self.meetings.on:      # the page has only references, see _hide_sessions()
+                sessions = [key for key, in db.execute("SELECT id FROM sessions") if reference(profile, key) in asked]
+            else:
+                sessions = asked or [row["id"] for row in db.execute(
+                    "SELECT id FROM sessions WHERE source != 'subagent' "
+                    "ORDER BY coalesce(last_activity_at, started_at) DESC LIMIT 1")]
             rows = db.execute(f"SELECT tool_name, timestamp FROM messages WHERE session_id IN "
                               f"({','.join('?' * len(sessions))}) AND role='tool' ORDER BY id DESC LIMIT 5", sessions).fetchall()
         return [{"activity": activity_of(row["tool_name"] or "unknown"), "at": row["timestamp"]} for row in rows]

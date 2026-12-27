@@ -126,7 +126,7 @@ class People(OfficeCase):
         card = self.demo.card("shop", "one", "maker")
         self.demo.start(card, "maker")
         profile, helper = self.demo.helper(card, "web_search")
-        self.demo.on_profile(profile, ("INSERT INTO sessions VALUES ('deep','subagent','',?,?,NULL,?,'tool running: patch',NULL,NULL)",
+        self.demo.on_profile(profile, ("INSERT INTO sessions VALUES ('deep','subagent','',?,?,NULL,?,'tool running: patch',NULL,NULL,NULL)",
                                        (helper, self.clock(), self.clock())))
         [job] = self.state()["jobs"]
         self.assertEqual([h["activity"] for h in job["helpers"]], ["research", "write"])
@@ -268,7 +268,7 @@ class Workshop(OfficeCase):
         self.demo.chat("lead", "discord", "bench", place="bench-7001")
         self.demo.tool("lead", "bench", "patch")
         def a_helper_keeps_the_channel_chat_counting():
-            self.demo.on_profile("lead", ("INSERT OR REPLACE INTO sessions VALUES ('help','subagent','','bench',?,NULL,?,'tool running: terminal',NULL,NULL)",
+            self.demo.on_profile("lead", ("INSERT OR REPLACE INTO sessions VALUES ('help','subagent','','bench',?,NULL,?,'tool running: terminal',NULL,NULL,NULL)",
                                           (self.clock(), self.clock() + 301)))
         for number, leave in enumerate((lambda: self.demo.end_session("lead", "one"), lambda: self.clock.sleep(301)), 1):
             name = "one" if number == 1 else "two"
