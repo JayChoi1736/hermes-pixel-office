@@ -9,12 +9,12 @@ Hermes' answer to "Pixel Agents" for Claude Code.
 
 > **This is a fork** of [teknium1/hermes-pixel-office](https://github.com/teknium1/hermes-pixel-office), which made the
 > office, the plugin, and everything below this box. The fork adds the [task board office](office/README.md): your
-> Kanban cards are papers that the bots carry to each other, and a click shows what is going on. It runs without the
-> plugin, in the folder `office/`.
+> Kanban cards are papers that the bots carry to each other, and a click shows what is going on. You also see subagents,
+> runs of cards, meetings, open alerts, and AI quota. It runs without the plugin, in the folder `office/`.
 >
-> ![The task board office with invented data](office/screenshot.png)
+> ![A scene of the tour: Pip works with five subagents](office/screenshot.png)
 >
-> [Try it with invented data](office/README.md#try-it-with-invented-data)
+> [Take the tour with invented data](office/README.md#take-the-tour)
 
 ![office](screenshot.png)
 

@@ -9,13 +9,36 @@ repository nor a change to your bots.
 You need Python 3.9 or newer and no packages. The phone page also needs the `openssl` command and a Python with scrypt.
 The Python that Apple ships has no scrypt. The one from python.org has it.
 
-## Try it with invented data
+## Take the tour
 
-1. Clone the repository and start an invented working day:
+The tour shows every feature in 13 scenes and takes about two and a half minutes. Everybody and everything in it is made up.
+
+1. Clone the repository and start the tour. You can choose any free port:
 
    ```bash
    git clone https://github.com/JayChoi1736/hermes-pixel-office
    cd hermes-pixel-office
+   python3 -m office.demo --tour --port 8121
+   ```
+
+2. Open http://127.0.0.1:8121. The tour begins when the page opens.
+
+![Scenes of the tour: a file goes to review, subagents start, and the bots meet](tour.gif)
+
+The bar at the top says what happens. **Pause** holds the next event, and movements that have begun still end. **Next** goes to the
+next scene, and **Again** repeats the present one. The page goes to the meeting room and back by itself. For the last scene
+it closes the office for a moment, so that there is a hand-off to replay.
+
+Each scene writes the same kind of records as real bots, and the page draws them as in your own office. A normal office has
+neither the bar nor its buttons. `--language ko` shows the tour in Korean. Press Ctrl-C to stop the tour and delete its data.
+
+## Try a whole day
+
+The other demo plays an endless working day in a normal office.
+
+1. Start the day in the folder of the repository:
+
+   ```bash
    python3 -m office.demo --busy 4
    ```
 
@@ -313,8 +336,20 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 python3 -m unittest discover -s office/tests -t .
 ```
 
-Three groups of tests need Node and are skipped without it. One checks on the lines and maps of many invented runs that no
-station, train, or text overlaps another and that no track suggests a link that is not there. Another plays hand-offs to
-the lines and checks how the trains move. The third plays them, subagents that come and go, and meetings to the whole office page.
+Some of the tests need Node and are skipped without it. They play invented records to the scripts of the page, without a browser.
+One of them tries the check of the tour below in Chrome, and is skipped without it.
+
+One more check watches the whole [tour](#take-the-tour) in a real browser. It needs Node 20 or newer and Google Chrome or
+Chromium, and no packages. Give it the size of the window:
+
+```bash
+node office/tests/tour_check.mjs 1440x900
+node office/tests/tour_check.mjs 390x844 --language ko
+```
+
+The check starts a tour of its own on a free port. It fails if a scene does not appear, if a text or a person is covered,
+cut off, or outside the window, if the page logs an error, or if the tour does not come to its end. It exits with 0 or 1 and
+deletes its data and the profile of its browser. `--reduced` asks the page for reduced motion, and `--pictures DIR` saves a picture of each step. Set `CHROME` if
+the browser is not in its usual place, and `PYTHON` to use another Python than `python3`.
 
 To see the same idle life twice, add a seed to the address, for example http://127.0.0.1:8113/?seed=7.
