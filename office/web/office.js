@@ -425,15 +425,16 @@ let tracks = [];
 
 function workshopTracks() {
   return people.filter((person) => person.job?.workshop).flatMap((person) => {
-    const way = [...moves].find((move) => move.person === person)?.way ?? [];
+    const move = [...moves].find((move) => move.person === person), paper = Boolean(move?.paper);
     const seats = [person.seat, person.sits].filter((seat) => seat !== undefined);
     const here = person.place === "moving" ? [() => ({ x: person.x, y: person.y + art.PERSON_H })] : [];
-    return [...way, ...here, ...seats.map((seat) => gapBeside(person.profile, seat))].map((point) => point())
-      .filter(({ y }) => y > room.walkY).map(({ x, y }) => ({ line: Math.round((x + 4 - room.x0) / room.cell), y }));
+    return [...move?.way ?? [], ...here, ...seats.map((seat) => gapBeside(person.profile, seat))].map((point) => point())
+      .filter(({ y }) => y > room.walkY).map(({ x, y }) => ({ line: Math.round((x + 4 - room.x0) / room.cell), y, paper }));
   });
 }
 
 const isTrack = (line, y) => tracks.some((track) => track.line === line && track.y > y);
+const isPaperTrack = (line, y) => tracks.some((track) => track.paper && track.line === line && track.y > y);
 
 function createTeam({ profile }) {
   const area = make("section", "team"), openTeam = () => openPanel({ kind: "team", profile });
@@ -450,7 +451,8 @@ function updateTeam(element, { profile, name }) {
   const [sign, more, seats] = element.children;
   put(element, room.x0 + area.column * room.cell, area.y, area.across * room.cell, area.h);
   const inner = Array.from({ length: area.across }, (_, index) => index + 1).find((line) => isTrack(area.column + line, area.y));
-  const left = isTrack(area.column, area.y) ? 5 : 3, right = inner ? inner * room.cell - 5 : area.across * room.cell - 3;
+  const left = isPaperTrack(area.column, area.y) ? 7 : isTrack(area.column, area.y) ? 5 : 3;
+  const right = inner ? inner * room.cell - 5 : area.across * room.cell - 3;
   Object.assign(sign.style, { left: `${left * room.size}px`, maxWidth: `${(right - left) * room.size}px` });
   more.style.right = `${(isTrack(area.column + area.across, area.y) ? 5 : 3) * room.size}px`;
   setText(sign.firstElementChild, name);
@@ -488,6 +490,7 @@ function updateSeat(seat, person) {
   seat.dataset.card = job?.card ?? "";
   const line = area.column + (person.seat % room.wide);
   seat.classList.toggle("narrow", isTrack(line, spot.y) || isTrack(line + 1, spot.y));
+  seat.classList.toggle("beside-paper", isPaperTrack(line, spot.y));
   bubble.className = `bubble ${job?.activity ?? "idle"}`;
   bubble.hidden = !job && person.place !== "desk";
   setText(bubble, activityOf(job));

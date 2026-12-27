@@ -54,11 +54,11 @@ FROM call WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id=call.ses
                             AND m.role='tool' AND m.tool_call_id=call.id)
 ORDER BY key LIMIT 1"""
 # Every chat of a bot in the places of `workshop` and in threads there, also those that have ended, each with its status
-# line, its newest message, and `newest_at`, the time of the later of the two.
+# line and its newest message.
 LISTED = """
 SELECT s.id, coalesce(s.last_activity_description, '') AS status, coalesce(s.last_activity_at, 0) AS status_at,
-       coalesce(m.id, 0) AS message_id, coalesce(m.timestamp, 0) AS message_at, m.role, m.tool_name,
-       max(coalesce(s.last_activity_at, s.started_at, 0), coalesce(m.timestamp, 0)) AS newest_at
+       coalesce(s.started_at, 0) AS started_at, coalesce(m.id, 0) AS message_id, coalesce(m.timestamp, 0) AS message_at,
+       m.role, m.tool_name
 FROM sessions s LEFT JOIN messages m ON m.id = (SELECT max(id) FROM messages WHERE session_id = s.id)
 WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent') AND (s.chat_id IN ({places})
       OR (json_valid(s.origin_json) AND json_extract(s.origin_json, '$.parent_chat_id') IN ({places})))"""
@@ -444,19 +444,28 @@ class Records:
         listed = db.execute(LISTED.format(places=",".join("?" * len(places))), [*places, *places]).fetchall()
         if not any(row["id"] in chats for row in listed):
             return ""
-        newest = max(listed, key=lambda row: (row["newest_at"], row["message_id"], row["id"] in chats))
+
+        def saved_at(row):
+            return max(row["status_at"], row["started_at"]) if self._status_decides(row) else row["message_at"]
+
+        newest = max(listed, key=lambda row: (saved_at(row), row["message_id"], row["id"] in chats))
         still_counts = newest["id"] in chats
         return "changing" if still_counts and self._tool_in_use(db, newest) in CHANGING else "talking"
 
     @staticmethod
+    def _status_decides(chat):
+        """Whether the status line of this row of LISTED is its newest record. Hermes saves the line only once a minute,
+        so it counts only when it is newer than the messages. Two lines never count, because they do not say what runs
+        now: after "tool completed" the next call may have started, and the wrapper `tool_call` hides the name."""
+        newer = not chat["message_id"] or chat["status_at"] > chat["message_at"]
+        return newer and running_tool(chat["status"]) != "tool_call" and not chat["status"].startswith("tool completed")
+
+    @staticmethod
     def _tool_in_use(db, chat):
         """The tool that runs now in this row of LISTED, or that ran last if the bot has done nothing since. Hermes saves
-        each call before the tool starts and each result when it ends. The status line is saved only once a minute, so
-        it counts only when it is newer than the messages. Then it also ends a tool, because the bot reads or writes
-        an answer."""
-        newer = not chat["message_id"] or chat["status_at"] > chat["message_at"]
-        # These two do not say what runs now: the next call may have started, or the wrapper hides the name.
-        if newer and running_tool(chat["status"]) != "tool_call" and not chat["status"].startswith("tool completed"):
+        each call before the tool starts and each result when it ends. A status line that decides also ends a tool,
+        because the bot reads or writes an answer."""
+        if Records._status_decides(chat):
             return running_tool(chat["status"])
         if chat["role"] in ("assistant", "tool"):
             call = db.execute(OPEN_CALL, (chat["id"],)).fetchone()
