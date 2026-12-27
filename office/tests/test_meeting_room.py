@@ -115,6 +115,23 @@ class MeetingRoom(PageCase):
         [none] = self.page()
         self.assertEqual((none["sign"], none["room"]), ("Meeting", None))
 
+    def test_the_address_of_a_meeting_that_is_over_opens_no_room(self):
+        meeting = self.meet()
+        self.enter()
+        address = self.steps[-1]["open"]
+        close_meeting(self.demo, meeting)
+        self.look(30)
+        self.look(1, open=address)
+        self.look(1, open="")
+        self.look(1, open=address)
+        _, over, inside, left, again = self.page()
+        for step in (over, inside):
+            self.assertEqual((step["sign"], step["room"] and step["room"]["result"]), ("", "Result: yes: 2 of 3 for it"))
+        self.assertEqual((left["room"], again["room"]), (None, None))
+        self.look(1, open=address)
+        [visit] = self.page()
+        self.assertEqual((len(self.state()["meetings"]), visit["sign"], visit["room"]), (1, "", None))
+
     def test_a_locked_database_does_not_end_a_meeting(self):
         self.meet()
         self.look(1)

@@ -167,10 +167,11 @@ export async function saidPanel(body, { meeting: id, who }, get) {
 
 // ---- the way in and out --------------------------------------------------------------------------------------------
 
-/** As for the map of a run, the address decides what is open. Without that meeting there is no room. */
+/** As for the map of a run, the address decides what is open. Nobody comes into the room of a meeting that is over, but whoever is there can stay. */
 export function readAddress() {
   const room = $("meeting"), id = new URLSearchParams(location.hash.slice(1)).get("meeting");
-  openId = known.has(id) ? id : null;
+  const isInside = room.open && id === openId, canEnter = lit().some((meeting) => meeting.id === id);
+  openId = isInside || canEnter ? id : null;
   if (id && !openId) forgetAddress();
   if (!openId) return room.close();
   renderRoom();

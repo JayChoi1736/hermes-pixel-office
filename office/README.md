@@ -171,7 +171,8 @@ Set `meetings` in `office/config.json`:
 - Whoever has not spoken yet has a thinking bubble. A bubble shows the first sentence and the conclusion of the latest
   statement. Select it to read all that this bot said, with the times.
 - A bot at work sends one more person, so no card is left alone. When the meeting is over, its result is on the board for
-  10 seconds before everybody comes back. The room stays open until you leave it.
+  10 seconds before everybody comes back. The room stays open until you leave it. After that,
+  its address leads to the office.
 - A statement is a finished answer that a bot gave in the thread of the meeting. Posts of people and scripts are not shown.
 - `meetings` in `/state` has the card, the start, the end, the result, the participants, and one line per statement: its first
   plain sentence, in at most 80 characters, and its conclusion. `/statement?meeting=<id>&id=<id>` returns the full text.
