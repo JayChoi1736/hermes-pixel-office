@@ -3,6 +3,7 @@ import http.client
 import io
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -227,6 +228,32 @@ class Command(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "is not free"):
                     tours.run(other.getsockname()[1], "en")
             self.assertEqual(os.listdir(folder), [])
+
+
+@unittest.skipUnless(shutil.which("node"), "needs Node")
+class Check(unittest.TestCase):
+    """tour_check.mjs, which watches the tour in Chrome, must see what is wrong and leave nothing behind."""
+
+    def run_script(self, name, *arguments, **environment):
+        with tempfile.TemporaryDirectory() as folder:
+            done = subprocess.run(["node", str(HERE / "tests" / name), *arguments], capture_output=True, text=True, timeout=180,
+                                  env={**os.environ, "PYTHON": sys.executable, "TMPDIR": folder, "TEMP": folder, **environment})
+            self.assertEqual(os.listdir(folder), [], done.stdout + done.stderr)
+        return done
+
+    def test_it_finds_what_is_covered_or_cut_off_and_a_tour_without_an_end(self):
+        done = self.run_script("tour_check_proof.mjs")
+        if done.returncode == 77:
+            self.skipTest("needs Chrome")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_failed_start_leaves_nothing_behind(self):
+        for arguments, environment, message in ((["390x844", "--language", "fr"], {}, "Usage:"), (["390"], {}, "Usage:"),
+                                                (["390x844"], {"PYTHON": "no-such-python"}, "the tour did not start"),
+                                                (["390x844"], {"CHROME": sys.executable}, "Chrome has ended")):
+            done = self.run_script("tour_check.mjs", *arguments, **environment)
+            self.assertEqual(done.returncode, 1, arguments)
+            self.assertIn(message, done.stdout + done.stderr)
 
 
 if __name__ == "__main__":

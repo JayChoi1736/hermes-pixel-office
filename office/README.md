@@ -337,6 +337,7 @@ python3 -m unittest discover -s office/tests -t .
 ```
 
 Some of the tests need Node and are skipped without it. They play invented records to the scripts of the page, without a browser.
+One of them tries the check of the tour below in Chrome, and is skipped without it.
 
 One more check watches the whole [tour](#take-the-tour) in a real browser. It needs Node 20 or newer and Google Chrome or
 Chromium, and no packages. Give it the size of the window:
@@ -347,8 +348,8 @@ node office/tests/tour_check.mjs 390x844 --language ko
 ```
 
 The check starts a tour of its own on a free port. It fails if a scene does not appear, if a text or a person is covered,
-cut off, or outside the window, or if the page logs an error. It exits with 0 or 1 and deletes its data and the profile of
-its browser. `--reduced` asks the page for reduced motion, and `--pictures DIR` saves a picture of each step. Set `CHROME` if
+cut off, or outside the window, if the page logs an error, or if the tour does not come to its end. It exits with 0 or 1 and
+deletes its data and the profile of its browser. `--reduced` asks the page for reduced motion, and `--pictures DIR` saves a picture of each step. Set `CHROME` if
 the browser is not in its usual place, and `PYTHON` to use another Python than `python3`.
 
 To see the same idle life twice, add a seed to the address, for example http://127.0.0.1:8113/?seed=7.
