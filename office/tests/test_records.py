@@ -335,6 +335,27 @@ class Workshop(OfficeCase):
         self.demo.call("lead", "bench", "patch")
         self.assertEqual(self.mark(), ["changing"], "a newer call counts again")
 
+    def test_a_status_line_that_names_no_tool_is_not_the_newest_record_of_several_chats(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        def status(session, line):
+            self.clock.sleep(1)
+            self.demo.on_profile("lead", ("UPDATE sessions SET last_activity_at=?, last_activity_description=? WHERE id=?",
+                                          (self.clock(), line, session)))
+            return self.mark()
+        self.demo.tool("lead", "bench", "patch")
+        self.clock.sleep(1)
+        self.demo.call("lead", "thread", "terminal")
+        self.assertEqual(self.mark(), ["talking"])
+        for line in ("tool completed: patch (2.0s)", "tool running: tool_call", "sequential tool running (60s): tool_call"):
+            self.assertEqual(status("bench", line), ["talking"], f"the patch is over: {line}")
+        self.clock.sleep(1)
+        self.demo.call("lead", "bench", "patch")
+        self.assertEqual(self.mark(), ["changing"])
+        for line in ("tool completed: terminal (1.0s)", "tool running: tool_call", "sequential tool running (60s): tool_call"):
+            self.assertEqual(status("thread", line), ["changing"], f"the patch runs: {line}")
+        self.assertEqual(status("thread", "tool running: terminal"), ["talking"], "a line that names a tool is a record")
+
     def test_a_tool_behind_the_wrapper_counts_and_odd_calls_do_not(self):
         self.demo.chat("lead", "discord", "bench", place="bench-7001")
         def ask(calls):
