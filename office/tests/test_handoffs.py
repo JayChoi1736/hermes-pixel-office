@@ -30,10 +30,10 @@ class Handoffs(OfficeCase):
         self.demo.start(card, profile)
         return card
 
-    def send(self, card, taken=True):
-        self.demo.request_review(card, "checker")
+    def send(self, card, taken=True, to="checker"):
+        self.demo.request_review(card, to)
         if taken:
-            self.demo.start(card, "checker", reviewing=True)
+            self.demo.start(card, to, reviewing=True)
 
     def give_back(self, card, taken=True, maker="maker"):
         self.demo.request_changes(card, maker)
@@ -120,13 +120,24 @@ class Handoffs(OfficeCase):
 
     def test_at_most_three_at_once_and_two_on_a_phone(self):
         for width, most in ((1200, 3), (390, 2)):
-            cards = [self.work("kite", profile) for profile in ("maker", "artist", "writer", "scout")]
+            pairs = {"maker": "checker", "artist": "writer", "scout": "lead", "guest": "stranger"}
+            cards = {self.work("kite", giver): taker for giver, taker in pairs.items()}
             self.look(1)
-            for card in cards:
-                self.send(card)
+            for card, taker in cards.items():
+                self.send(card, to=taker)
             self.look(60)
             step = self.page(width)[1]
             self.assertEqual((step["scenes"], len(step["log"]), step["moving"]), (most, 3, 0))
+
+    def test_handoffs_of_one_bot_follow_each_other(self):
+        for pairs in ((("maker", "checker"), ("maker", "writer")), (("maker", "checker"), ("artist", "checker")), (("maker", "checker"), ("checker", "writer"))):
+            cards = [(self.work("kite", giver), taker) for giver, taker in pairs]
+            self.look(1)
+            for card, taker in cards:
+                self.send(card, to=taker)
+            self.look(60)
+            step = self.page()[1]
+            self.assertEqual((step["scenes"], len(step["log"]), step["moving"]), (1, 2, 0))
 
     def test_several_handoffs_of_one_card_follow_each_other(self):
         card = self.work()
@@ -206,6 +217,17 @@ class Handoffs(OfficeCase):
         self.assertEqual(after["desks"], [[card, 0]])
         self.look(5)
         self.assertEqual(self.page()[0]["button"], "")
+
+    def test_captions_of_a_replay_cover_no_furniture(self):
+        for width in (360, 390, 700, 1000, 1200, 1440):
+            card = self.work()
+            self.storage = {}
+            self.look(1)
+            self.page(width)
+            self.many(card, 2)
+            self.look(1)
+            self.look(90, press=True)
+            self.assertEqual(len(self.page(width)[1]["log"]), 4)
 
     def test_a_replay_can_be_stopped(self):
         card = self.work()

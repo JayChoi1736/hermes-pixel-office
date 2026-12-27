@@ -64,6 +64,8 @@ export function drawRoom(ctx, room) {
   for (const [name, x] of Object.entries(room.furniture)) FURNITURE[name](ctx, x, room.wall + BREAK - 1);
 }
 
+export const FURNITURE_W = { coffee: 11, cooler: 6, cushion: 12, plant: 7 };
+
 /** Everything that stands along the wall, from its left edge and the line on the floor where it stands. */
 const FURNITURE = {
   coffee(ctx, x, floor) {

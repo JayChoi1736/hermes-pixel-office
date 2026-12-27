@@ -1,17 +1,18 @@
 // Hand-offs as scenes: where on the free floor each one has room, the caption above it, and which ones nobody has seen yet.
-import { $, clock, make, say, setText, sync } from "./page.js";
+import { $, language, make, say, setText, sync } from "./page.js";
+import { FURNITURE_W } from "./scene.js";
 
 const MEMORY = "pixel-office-handoffs";
 const DOOR = 38;                    // left of it stands the lead with the open questions, in art pixels
 const GAP = 12;                     // between two hand-offs, where the floor is wide enough
-const WIDE = 36, WIDEST = 68, NARROW = 14;      // a pair with its caption, the same with the time of a replay, one person without a caption
+const WIDE = 36, NARROW = 14;       // two people with a file, one person without a caption
 
 // ---- where they happen ---------------------------------------------------------------------------------------------
 
 /** {show, middle, width, caption, x, key, shown}. `middle` is a function that says where it should be, and `x` its left edge. */
 const scenes = new Set();
 let waiting = [];                   // functions to call when a place gets free
-let lastKey = 0, floor = 0;         // the width of the floor that the places are for
+let lastKey = 0, room = null;       // the layout that the places are for
 
 /** The left edge closest to `wanted` with `width` free pixels between `from` and `to`, or undefined. `taken` is a list of [left, right]. */
 export function freePlace(wanted, width, from, to, taken) {
@@ -20,17 +21,34 @@ export function freePlace(wanted, width, from, to, taken) {
   return edges.filter(isFree).sort((a, b) => Math.abs(a - wanted) - Math.abs(b - wanted))[0];
 }
 
-function placeFor({ middle, width }, others) {
-  const wanted = Math.round(middle() - width / 2);
-  const placeWith = (gap) => freePlace(wanted, width, DOOR, floor, others.map((other) => [other.x - gap, other.x + other.width + gap]));
-  return placeWith(GAP) ?? placeWith(0) ?? (others.length ? undefined : Math.max(0, floor - width));
+/** Where the furniture stands close together, the captions hang above it in one line. Elsewhere they stand between it. */
+const isAboveFurniture = ({ captionY, wall }) => captionY < wall;
+
+let pen = null;
+
+/** The width of a caption on the page in art pixels, with the padding of .caption in office.css. */
+function widthOf({ text, note }) {
+  pen ??= make("canvas").getContext("2d");
+  pen.font = `bold ${Math.max(11, 3.5 * room.size)}px ${getComputedStyle($("captions")).fontFamily}`;
+  const [first, second] = [note, text].map((line) => pen.measureText(line).width / room.size);
+  return Math.ceil((isAboveFurniture(room) && note ? first + 2 + second : Math.max(first, second)) + 3);
 }
 
-/** Waits until there is room beside the others. `floorOf` says how wide the floor is then. */
-export async function openScene(show, middle, caption, floorOf) {
-  const scene = { show, middle, caption, width: caption?.width ?? NARROW, x: 0, key: String(++lastKey), shown: false };
+/** Gives the scene its width, and returns its left edge or undefined. */
+function placeFor(scene, others) {
+  const { middle, caption } = scene, width = scene.width = caption ? Math.max(WIDE, widthOf(caption)) : NARROW;
+  const wanted = Math.round(middle() - width / 2);
+  const furniture = caption && !isAboveFurniture(room) ? Object.entries(room.furniture).map(([name, x]) => [x - 1, x + FURNITURE_W[name] + 1]) : [];
+  const placeWith = (gap, things = furniture) =>
+    freePlace(wanted, width, DOOR, room.w, [...things, ...others.map((other) => [other.x - gap, other.x + other.width + gap])]);
+  return placeWith(GAP) ?? placeWith(0) ?? (others.length ? undefined : placeWith(0, []) ?? Math.max(0, room.w - width));
+}
+
+/** Waits until there is room beside the others. `roomOf` returns the layout at that time. */
+export async function openScene(show, middle, caption, roomOf) {
+  const scene = { show, middle, caption, width: 0, x: 0, key: String(++lastKey), shown: false };
   for (;;) {
-    floor = floorOf();
+    room = roomOf();
     const x = placeFor(scene, [...scenes]);
     if (x !== undefined) {
       scene.x = x;
@@ -47,9 +65,10 @@ export function closeScene(scene) {
 }
 
 /** New places after the window changed its width. Returns the scenes that have no room any more. */
-export function moveScenes(width) {
-  if (width === floor) return [];
-  floor = width;
+export function moveScenes(next) {
+  const isSame = next.w === room?.w && next.size === room.size;
+  room = next;
+  if (isSame) return [];
   const placed = [], crowded = [];
   for (const scene of scenes) {
     const x = placeFor(scene, placed);
@@ -63,16 +82,22 @@ export const middleOf = ({ x, width }) => x + width / 2;
 
 // ---- what stands above them ----------------------------------------------------------------------------------------
 
+/** The time of a hand-off from the last 24 hours, short enough for a caption. */
+function shortTime(at) {
+  const when = new Date(at * 1000), isToday = when.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(language, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(isToday ? {} : { weekday: "short" }) }).format(when);
+}
+
 /** Nothing for a card that is done now: it has the confetti. */
 export function captionOf({ kind, returned, at }, again) {
   if (kind === "completed" && !again) return null;
   return {
-    text: say(`handoff.${kind}`, { n: returned }), note: again ? say("handoff.again", { time: clock(at) }) : "",
-    kind: `${kind}${again ? " again" : ""}`, width: again ? WIDEST : WIDE,
+    text: say(`handoff.${kind}`, { n: returned }), note: again ? say("handoff.again", { time: shortTime(at) }) : "",
+    kind: `${kind}${again ? " again" : ""}`,
   };
 }
 
-export function showCaptions({ size, wall }) {
+export function showCaptions(room) {
   const shown = [...scenes].filter(({ caption, shown }) => caption && shown);
   sync($("captions"), shown, ({ key }) => key, ({ caption }) => {
     const element = make("p", `caption ${caption.kind}`);
@@ -81,7 +106,8 @@ export function showCaptions({ size, wall }) {
   }, (element, scene) => {
     setText(element.firstElementChild, scene.caption.note);
     setText(element.lastElementChild, scene.caption.text);
-    Object.assign(element.style, { left: `${middleOf(scene) * size}px`, top: `${(wall + 13) * size}px` });
+    element.classList.toggle("single", isAboveFurniture(room));
+    Object.assign(element.style, { left: `${middleOf(scene) * room.size}px`, top: `${room.captionY * room.size}px` });
   });
 }
 

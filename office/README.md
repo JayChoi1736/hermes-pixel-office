@@ -55,7 +55,8 @@ The plugin in the root of this repository also uses port 8113. Set another `port
 - When a card goes to review, its worker brings the file to the reviewer. Both stand face to face under a short caption, and
   the reviewer sits down with the file. A returned file has a red mark, and the caption says how often the card came back.
   A finished card is carried to the wall. If the worker was not in the room, somebody else of that bot brings the file.
-- Each hand-off is played once, and at most three at the same time, or two on a phone. The other changes appear at once.
+- Each hand-off is played once, and at most three at the same time, or two on a phone. Hand-offs of the same bot follow each
+  other. The other changes appear at once.
 - Hand-offs that happened while the page was closed or hidden wait behind a button, if you set [`replay`](#past-hand-offs).
 - When a card has an open question for you, the lead bot stands by the door with the number of questions.
 - A bot without work sometimes gets coffee, chats at the water cooler, waters the plant, or takes a nap. New work brings

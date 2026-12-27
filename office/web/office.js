@@ -21,6 +21,7 @@ const CAT_SECONDS = 15;             // how long the cat stays in one place
 const STEP = 12;                    // between two people who walk the same way, in art pixels
 const APART = 13;                   // from the middle of a hand-off to each of the two who stand there
 const DOOR_SECONDS = 0.4;           // between two people who come in through the door
+const ROOMY = 208;                  // a floor with room for captions between the furniture, in art pixels
 const NEAR = 250;                   // from the wall to a desk, in art pixels; on a phone the others are too far away
 const SOURCES = ["cron", "discord", "slack", "telegram"];
 const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -37,7 +38,7 @@ const people = [];
 const colors = new Map();           // board -> colour of its papers
 const seen = new Map();             // board -> newest event this page has dealt with
 const travelling = new Map();       // card -> number of hand-offs that carry it right now
-const queues = new Map();           // person or card -> the last thing it has to do
+const queues = new Map();           // person, bot or card -> the last thing it has to do
 const moves = new Set(), flights = new Set(), bursts = new Set(), pauses = new Set();
 let playing = 0;
 let replaying = null;               // {left, total, show, stopped} while missed hand-offs are shown again
@@ -223,7 +224,7 @@ function plan(size, width, narrow, most) {
   const rows = Math.min(4, Math.max(2, Math.ceil(most / perRow)));
   const columnH = 7 + rows * (art.PAPER.h + 1), boardH = 2 + (narrow ? 2 * columnH + 1 : columnH);
   const stripH = Math.ceil(lines.heightOf(boardW * size, size) / size), strip = stripH && { x: left, y: boardH + 4, w: boardW, h: stripH };
-  const wall = boardH + 4 + (stripH && stripH + 2) + (narrow ? 20 : 0), door = { x: 6, y: wall - 17 };
+  const wall = boardH + 4 + (stripH && stripH + 2) + (narrow ? 20 : w < ROOMY ? 8 : 0), door = { x: 6, y: wall - 17 };
   const windows = narrow ? Array.from({ length: Math.floor((w - 44) / 24) }, (_, index) => 40 + index * 24) : [];
 
   const perLine = Math.max(1, Math.floor((w - 8) / art.CELL)), cell = Math.min(56, Math.floor((w - 8) / perLine));
@@ -232,7 +233,7 @@ function plan(size, width, narrow, most) {
   return {
     size, w, ...floor, wall, door, windows, columns, columnW, columnH, cell, slots: perRow * rows,
     board: { x: left, y: 2, w: boardW, h: boardH }, strip, x0: Math.floor((w - perLine * cell) / 2), walkY: wall + art.BREAK,
-    catY: wall + art.BREAK + art.PERSON_H - art.CAT.h,
+    catY: wall + art.BREAK + art.PERSON_H - art.CAT.h, captionY: w < ROOMY ? wall - 2 : wall + 13,
     gate: { x: door.x + 2, y: wall + 1 }, waiting: { x: door.x + 15, y: wall + 1 }, ...furnish(w, wall),
   };
 }
@@ -320,7 +321,7 @@ function moveAlong(old) {
     person.x *= (room.w - art.CAT.w) / (old.w - art.CAT.w);         // nobody is wider than the cat
     person.y += room.wall - old.wall;
   }
-  for (const { show } of handoffs.moveScenes(room.w)) cancel(show);
+  for (const { show } of handoffs.moveScenes(room)) cancel(show);
   for (const person of [...people, cat]) {
     const next = ways.get(person)?.[0]?.(), lost = resized || (desksMoved && person.y > room.catY);
     if (next) {
@@ -637,7 +638,7 @@ async function bring({ event, file, giver, taker, again }, show) {
   const { card, kind } = event, [start, end] = WAYS[kind];
   const goal = again ? () => columnSpot(end) : paperSpot(card, end);
   const middle = giver && taker ? () => leftOf(taker) + 4 : under(giver ? end : start);
-  const scene = await handoffs.openScene(show, middle, handoffs.captionOf(event, again), () => room.w);
+  const scene = await handoffs.openScene(show, middle, handoffs.captionOf(event, again), () => room);
   const reveal = () => {
     scene.shown = true;
     handoffs.showCaptions(room);
@@ -706,7 +707,7 @@ async function keep({ event, file, taker, again }, show) {
   } else if (again) {
     if (await walk(taker, [...wayOut(taker), gapTop(taker.profile, 0), underFloor(taker.profile)])) taker.place = "area";
   } else if (!goesOn(card)) {
-    const scene = await handoffs.openScene(show, under(end), null, () => room.w);
+    const scene = await handoffs.openScene(show, under(end), null, () => room);
     if (!show.over && await walk(taker, [...wayOut(taker), () => ({ x: handoffs.middleOf(scene) - 4, y: room.walkY })])) {
       taker.file = null;
       await fly(handSpot(taker), paperSpot(card, end), file, show);
@@ -733,9 +734,13 @@ const shows = new Set();            // {cast, passing, over} for each hand-off: 
 
 const isInHandoff = (person) => [...shows].some(({ cast }) => cast.includes(person));
 
-/** Both halves, each when everybody in it is free. The giver has other things to do as soon as the file is given away. */
+/**
+ * Both halves, each when everybody in it is free. The giver has other things to do as soon as the file is given away, but
+ * no worker of these two bots begins the next hand-off before this one is over.
+ */
 function perform(scene, show) {
-  const { event, giver, taker, again } = scene, needs = again ? [event] : [event, event.card];
+  const { event, giver, taker, again } = scene, bots = event.kind === "completed" ? [event.from] : [event.from, event.to];
+  const needs = [event, ...(again ? [] : [event.card]), ...bots.filter(Boolean).map((profile) => `bot ${profile}`)];
   show.cast = [giver, taker].filter(Boolean);
   shows.add(show);
   for (const person of show.cast) {

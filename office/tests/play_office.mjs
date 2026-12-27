@@ -40,7 +40,7 @@ class Element {
   setAttribute() {}
   close() {}
   addEventListener(name, listener) { this.listeners[name] = listener; }
-  getContext() { return new Proxy({ measureText: () => ({ width: 0 }) }, { get: (target, name) => target[name] ?? (() => {}), set: () => true }); }
+  getContext() { return new Proxy({ measureText(text) { return { width: text.length * parseFloat(this.font.split(" ")[1]) * 0.6 }; } }, { get: (target, name) => target[name] ?? (() => {}) }); }
   /** Only the columns of the wall have a place: they stand beside each other. */
   getBoundingClientRect() {
     const column = this.parent?.parent?.children.indexOf(this.parent) ?? 0;
@@ -67,6 +67,7 @@ const settled = () => new Promise((done) => setImmediate(done));
 next = steps[0].state;
 storage["pixel-office-idle-life"] = "off";
 const { inside } = await import(new URL("office.js", pathToFileURL(`${process.argv[2]}/`)));
+const { FURNITURE_W } = await import(new URL("scene.js", pathToFileURL(`${process.argv[2]}/`)));
 while (!frame) await settled();
 
 const nameOf = (person) => `${person.profile}#${person.key}`;
@@ -93,9 +94,20 @@ for (const [index, step] of steps.entries()) {
     for (let turn = 0; turn < 30; turn++) await null;
     const { people, moves, room, flights } = inside(), above = document.getElementById("captions").children;
     scenes = Math.max(scenes, above.length);
-    for (const caption of above) captions.add(caption.textContent.trim());
+    for (const caption of above) {
+      captions.add(caption.textContent.trim());
+      const [note, text] = caption.children.map((line) => line.textContent.length * Math.max(11 / room.size, 3.5) * 0.6), isLine = room.captionY < room.wall;
+      const half = (isLine ? note + text : Math.max(note, text)) / 2, middle = parseFloat(caption.style.left) / room.size;
+      const bottom = parseFloat(caption.style.top) / room.size, top = bottom - (isLine ? 4.5 : note ? 12 : 6);
+      for (const [name, x] of Object.entries(room.furniture))
+        if (middle + half > x && middle - half < x + FURNITURE_W[name] && bottom > room.wall) wrong.add(`a caption covers the ${name}`);
+      if (isLine && top < room.wall - 7) wrong.add("a caption covers a window");
+      if (middle - half < 38 || middle + half > room.w) wrong.add("a caption is outside the floor");
+    }
     for (const person of people) if (person.file) noteFile(`${person.profile} ${person.face ? "holds" : "walks with"}${person.file.returned ? " returned" : ""}`);
     if (flights.size) noteFile("flies");
+    const carriers = people.filter(({ file }) => file).map(({ profile }) => profile);
+    if (new Set(carriers).size < carriers.length) wrong.add("two workers of one bot carry a file");
     for (const { person } of moves) if (!people.includes(person)) wrong.add(`${nameOf(person)} walks and is not there`);
     const pair = people.filter(({ face }) => face);
     for (const person of pair) {
