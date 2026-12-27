@@ -67,7 +67,6 @@ canvas{position:absolute;left:0;top:0;image-rendering:pixelated}
 /* Somebody in work clothes walks past, up to 5 units into the seat. */
 .narrow .words{left:calc(4*var(--u));right:calc(4*var(--u))}
 .narrow .bubble{max-width:calc(100% - 8*var(--u))}
-/* The paper it carries reaches 7 units into the seat on its right. */
 .beside-paper .words{left:calc(6*var(--u))}
 .beside-paper .bubble{max-width:calc(100% - 12*var(--u))}
 .words .ticket,.words .title{display:block;overflow:hidden}

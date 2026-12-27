@@ -103,7 +103,7 @@ function join(profile, seat, { atDesk = false, errand = "" } = {}) {
   const person = {
     key: String(nextKey++), profile, look: teams.get(profile).look, job: null, seat, sits: seat,
     place: atDesk ? "desk" : "gate", x: 0, y: 0, errand, helpers: new Map(), leaving: false,
-    rest: "", stand: "", until: 0, away: "", end: null, near: null, aside: 0,
+    rest: "", stand: "", until: 0, away: "", end: null, near: null, aside: 0, fromSpareSeat: seat === SPARE_SEAT,
   };
   people.push(person);
   return person;
@@ -356,7 +356,7 @@ function render() {
   lines.renderStrip(room.strip ? room.strip.w * room.size : 0, room.size);
   lines.renderMap();
   for (const [index, stage] of STAGES.entries()) renderColumn($("wall").children[index], stage);
-  tracks = workshopTracks();
+  tracks = gapsToKeepClear();
   sync($("teams"), [...teams.values()], (team) => team.profile, createTeam, updateTeam);
   const lead = leadAtDoor(), count = office.questions.length;
   $("lead").hidden = !lead;
@@ -417,14 +417,11 @@ function updatePaper(paper, card, away) {
   paper.setAttribute("aria-label", card.blocked ? `${label} ${say("card.blocked")}` : label);
 }
 
-/**
- * The gaps between the seats that a bot in work clothes uses: the line of the grid they are on, and how far down they go.
- * Texts beside them stay narrower for as long as the bot wears the clothes, so that it never walks over a label.
- */
 let tracks = [];
+const keepsClearOfTexts = (person) => person.job?.workshop || person.fromSpareSeat;
 
-function workshopTracks() {
-  return people.filter((person) => person.job?.workshop).flatMap((person) => {
+function gapsToKeepClear() {
+  return people.filter(keepsClearOfTexts).flatMap((person) => {
     const move = [...moves].find((move) => move.person === person), paper = Boolean(move?.paper);
     const seats = [person.seat, person.sits].filter((seat) => seat !== undefined);
     const here = person.place === "moving" ? [() => ({ x: person.x, y: person.y + art.PERSON_H })] : [];
@@ -890,6 +887,10 @@ function frame(now) {
   } else if (idled) calmDown();
   idled = idling;
   lines.frame(seconds, tick);
+  for (const person of people) {
+    const hasSpareSeat = person.seat === SPARE_SEAT || person.sits === SPARE_SEAT;
+    person.fromSpareSeat = hasSpareSeat || (person.fromSpareSeat && person.place !== "desk");
+  }
   const growing = growHelpers(seconds);
   if (tick !== drawn || growing) drawSeated(tick);
   drawn = tick;
@@ -1008,7 +1009,7 @@ function drawMoving(seconds, now, tick) {
     }
     art.drawPerson(ctx, lookOf(person), person.x, person.y,
       move ? { step: Math.floor(now / move.pace), sad: move.sad } : {});
-    if (move?.paper) art.drawPaper(ctx, person.x + 4, person.y + 6, move.paper);
+    if (move?.paper) art.drawPaper(ctx, person.x + (keepsClearOfTexts(person) ? 3 : 4), person.y + 6, move.paper);
     if (person.job?.workshop === "changing") art.drawCarriedHammer(ctx, person.look, person.x, person.y, tick);
     ctx.restore();
   };
