@@ -273,7 +273,8 @@ class ChannelMeetings(OfficeCase):
         talk = open_talk(self.demo)
         speak(self.demo, talk, "scout", "Hello.")
         self.demo.on_profile("scout", ("INSERT INTO messages (session_id, role, content) VALUES (?, 'user', 'When?')", (talk["sessions"]["scout"],)),
-                             ("INSERT INTO sessions (id, source, thread_id) VALUES ('odd', 'discord', 'odd-thread')", ()))
+                             ("INSERT INTO sessions (id, source, thread_id, origin_json) VALUES ('odd', 'discord', 'odd-thread', ?)",
+                              ('{"parent_chat_id": "meeting-channel"}',)))
         self.assertEqual([said["gist"] for said in self.meetings()[0]["statements"]], ["Hello."])
 
     def test_a_thread_that_people_come_back_to_is_a_new_meeting(self):
