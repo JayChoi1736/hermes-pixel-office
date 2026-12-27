@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from .databases import coarse
 from .text import clean, conclusion_of, cut, gist, id_filter, masked, reference
 
 KEEP_SECONDS = 600              # how long the last meeting stays after its end
@@ -25,7 +26,7 @@ CHATS = """
 SELECT s.id, coalesce(s.thread_id, s.chat_id, '') AS thread, s.started_at, coalesce(s.last_activity_at, 0) AS status_at,
        max(s.started_at, coalesce(s.last_activity_at, 0),
            coalesce((SELECT max(timestamp) FROM messages WHERE session_id = s.id), 0)) AS active
-FROM sessions s WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent', 'cron') AND s.started_at <= ?
+FROM sessions s WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent', 'cron') AND s.started_at IS NOT NULL
   AND (s.thread_id IN ({threads})
        OR (? != '' AND json_valid(s.origin_json) AND json_extract(s.origin_json, '$.parent_chat_id') = ?))"""
 # Every place that the bot chats in. The sources left out are no chats with people.
@@ -34,12 +35,12 @@ SELECT DISTINCT chat_id, thread_id, CASE WHEN json_valid(origin_json) THEN json_
 FROM sessions WHERE coalesce(source, '') NOT IN ('kanban', 'subagent', 'cron', 'cli', 'gui', 'local', 'oneshot')"""
 # When a chat has a message, and whether the bot still has to go on after it.
 TIMES = """
-SELECT max(timestamp, ?) AS at, role = 'user' AS asked, role IN ('user', 'tool') OR coalesce(finish_reason, '') = 'tool_calls' AS works
-FROM messages WHERE session_id = ? AND timestamp <= ? ORDER BY at, id"""
+SELECT timestamp, max(timestamp, ?) AS at, role = 'user' AS asked, role IN ('user', 'tool') OR coalesce(finish_reason, '') = 'tool_calls' AS works
+FROM messages WHERE session_id = ? AND timestamp IS NOT NULL ORDER BY at, id"""
 # Hermes can store an answer a second time when it shortens a long chat.
 SAID = """
 SELECT min(id) AS id, timestamp, content FROM messages WHERE session_id = ? AND role = 'assistant' AND finish_reason = 'stop'
-  AND trim(coalesce(content, '')) != '' AND timestamp BETWEEN ? AND ? GROUP BY timestamp, content ORDER BY timestamp, id"""
+  AND trim(coalesce(content, '')) != '' AND timestamp >= ? GROUP BY timestamp, content ORDER BY timestamp, id"""
 
 
 @dataclass
@@ -102,12 +103,15 @@ class Meetings:
         start, result = self.settings.start, self.settings.result
         if not start:
             return []
+        since = now - THREAD_SECONDS
         rows = db.execute("SELECT c.id, c.task_id, substr(c.body, 1, 4000) AS body, c.created_at, t.title FROM task_comments c "
-                          "LEFT JOIN tasks t ON t.id = c.task_id WHERE c.created_at > ? AND c.created_at <= ? "
+                          "LEFT JOIN tasks t ON t.id = c.task_id WHERE c.created_at > ? "
                           "AND (substr(c.body, 1, ?) = ? OR substr(c.body, 1, ?) = ?) ORDER BY c.id",
-                          (now - THREAD_SECONDS, now, len(start), start, len(result), result)).fetchall()
+                          (coarse(since), len(start), start, len(result), result))
         found, current = [], {}     # card -> its meeting that has not ended
         for row in rows:
+            if not since < row["created_at"] <= now:
+                continue
             before = current.pop(row["task_id"], None)
             if before and row["created_at"] < before.end:
                 before.end = row["created_at"]
@@ -130,9 +134,9 @@ class Meetings:
     def chats(self, db, now):
         """The chats of one bot that can belong to a meeting."""
         threads, channel = sorted(set().union(*self.threads.values())), self.settings.channel
-        rows = db.execute(CHATS.format(threads=",".join("?" * len(threads))), (now, *threads, channel, channel)).fetchall()
+        rows = db.execute(CHATS.format(threads=",".join("?" * len(threads))), (*threads, channel, channel)).fetchall()
         return [{"session": row["id"], "thread": row["thread"], "started": row["started_at"], "status": row["status_at"],
-                 "active": row["active"], "work": []} for row in rows]
+                 "active": row["active"], "work": []} for row in rows if row["started_at"] <= now]
 
     def talks(self, chats, now):
         """The chats, by bot, of all threads without a card in which any bot was active not long ago."""
@@ -150,7 +154,9 @@ class Meetings:
         session that it opens."""
         last, works = chat["started"], False
         work = [(last, last)]
-        for row in db.execute(TIMES, (chat["started"], chat["session"], now)):
+        for row in db.execute(TIMES, (chat["started"], chat["session"])):
+            if row["timestamp"] > now:
+                continue
             work.append((last if works and not row["asked"] else row["at"], row["at"]))
             last, works = row["at"], row["works"]
         status = min(chat["status"], now)
@@ -217,15 +223,17 @@ class Meetings:
         return found
 
     def listen(self, db, profile, meeting, now):
-        """Adds what this bot said in the meeting."""
-        until = now if meeting.end is None else meeting.end
+        """What this bot said in the meeting."""
+        until, statements = now if meeting.end is None else meeting.end, []
         if meeting.end is not None and not meeting.card:
             until = math.nextafter(until, 0)        # the next meeting in the thread can begin at the end of this one
         for who, session in meeting.sessions:
             if who != profile:
                 continue
-            for row in db.execute(SAID, (session, meeting.heard, until)):
+            for row in db.execute(SAID, (session, meeting.heard)):
+                if row["timestamp"] > until:
+                    break
                 text, first, conclusion = self.read(str(row["content"]))
-                meeting.statements.append({"id": f"{profile}:{row['id']}", "who": profile, "at": row["timestamp"], "gist": first,
-                                           "conclusion": conclusion, "text": text})
-        meeting.statements.sort(key=lambda said: (said["at"], said["who"]))
+                statements.append({"id": f"{profile}:{row['id']}", "who": profile, "at": row["timestamp"], "gist": first,
+                                   "conclusion": conclusion, "text": text})
+        return statements

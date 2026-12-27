@@ -10,7 +10,7 @@ from office.config import HERE, load
 from office.demo import Demo
 from office.records import Records
 
-INSIDE = "\nexport const inside = () => ({ people, moves, flights, room, tracks, poll, spotOf });\n"
+INSIDE = "\nexport const inside = () => ({ people, moves, flights, bursts, room, tracks, poll, spotOf });\n"
 
 
 class Clock:

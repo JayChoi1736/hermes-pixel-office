@@ -225,6 +225,17 @@ class CardMeetings(OfficeCase):
         self.clock.now = begin + 30
         shown = self.only()
         self.assertEqual((shown["end"], [s["who"] for s in shown["statements"]]), (None, ["maker"]))
+        self.clock.now = begin - 1
+        self.assertEqual(self.meetings(), [])
+
+    def test_the_thread_of_a_card_meeting_is_no_other_meeting_for_a_day(self):
+        begin, meeting = self.clock(), open_meeting(self.demo, self.idea)
+        close_meeting(self.demo, meeting)
+        self.clock.now = begin + 24 * 3600 - 1
+        speak(self.demo, meeting, "maker")
+        self.assertEqual(self.meetings(), [])
+        self.clock.sleep(1)
+        self.assertEqual([(shown["card"], shown["start"]) for shown in self.meetings()], [(None, begin + 24 * 3600 - 1)])
 
 
 class ChannelMeetings(OfficeCase):
@@ -248,6 +259,23 @@ class ChannelMeetings(OfficeCase):
         self.assertEqual((ended["id"], ended["end"]), (shown["id"], last + 900))
         self.clock.sleep(600)
         self.assertEqual(self.meetings(), [])
+
+    def test_a_clock_that_was_set_back_knows_no_later_talk(self):
+        begin, talk = self.clock(), open_talk(self.demo)
+        self.clock.sleep(5000)
+        speak(self.demo, talk, "writer", "Back again.")
+        self.clock.now = begin + 100
+        self.assertEqual([(shown["start"], shown["end"], shown["statements"]) for shown in self.meetings()], [(begin, None, [])])
+        self.clock.now = begin - 1
+        self.assertEqual(self.meetings(), [])
+
+    def test_a_record_without_a_time_is_left_out(self):
+        talk = open_talk(self.demo)
+        speak(self.demo, talk, "scout", "Hello.")
+        self.demo.on_profile("scout", ("INSERT INTO messages (session_id, role, content) VALUES (?, 'user', 'When?')", (talk["sessions"]["scout"],)),
+                             ("INSERT INTO sessions (id, source, thread_id, origin_json) VALUES ('odd', 'discord', 'odd-thread', ?)",
+                              ('{"parent_chat_id": "meeting-channel"}',)))
+        self.assertEqual([said["gist"] for said in self.meetings()[0]["statements"]], ["Hello."])
 
     def test_a_thread_that_people_come_back_to_is_a_new_meeting(self):
         talk = open_talk(self.demo)

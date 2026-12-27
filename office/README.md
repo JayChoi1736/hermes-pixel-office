@@ -11,7 +11,7 @@ The Python that Apple ships has no scrypt. The one from python.org has it.
 
 ## Take the tour
 
-The tour shows every feature in 13 scenes and takes about two and a half minutes. Everybody and everything in it is made up.
+The tour shows every feature in 13 scenes and takes less than three minutes. Everybody and everything in it is made up.
 
 1. Clone the repository and start the tour. You can choose any free port:
 
@@ -328,7 +328,9 @@ When a card is blocked again after a decision, it shows the new reason and nothi
 - Text of cards, meetings, and alerts that looks like a key, a token, or a password is masked. The rules know common formats only, so do not put
   secrets on cards.
 - The page loads nothing from other sites.
-- A missing or locked database leaves that board or bot empty until it can be read again.
+- The office reads a database again when its file has changed, and now and then to be sure. In between it keeps the rows it
+  needs in memory.
+- A database that is missing, or locked when the office has to read it, leaves that board or bot empty until it can be read again.
 
 ## Run the tests
 
