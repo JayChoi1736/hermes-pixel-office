@@ -1,8 +1,9 @@
 // The office page. It polls /state, gives every job a worker, and plays each hand-off that happens while it is open.
 // Card text only ever reaches the page through textContent.
 import * as lines from "./lines.js";
-import { $, button, clock, language, make, say, setText, shortTitle, speak, sync } from "./page.js";
+import { $, button, clock, facts, language, make, say, setText, shortTitle, speak, sync } from "./page.js";
 import * as art from "./scene.js";
+import * as signals from "./signals.js";
 
 const POLL_MS = 2000;
 const MAX_PLAYS = 3;                // hand-offs that may be on their way at the same time; the rest apply at once
@@ -24,6 +25,7 @@ const still = matchMedia("(prefers-reduced-motion: reduce)");
 
 let office = null;                  // the latest /state
 let room = null;                    // where everything is in this window, in art pixels
+let gaugeHeight = 0;                // of one gauge on the wall, or 0 when they are a row below the header
 let backdrop = null;                // the empty room, drawn once per layout
 const teams = new Map();            // profile -> {profile, name, look, seats}, in the order of the room
 // {profile, look, job, seat, sits, place, x, y, errand, helpers, leaving}, returnsTo = the seat they carry a returned paper to,
@@ -269,18 +271,35 @@ function arrange(wide, perLine, top) {
   return { areas, wide, h: y + tallest };
 }
 
-function layout() {
-  const scene = $("scene"), width = scene.clientWidth, narrow = width < 640;
-  const above = Math.ceil(scene.getBoundingClientRect().top + scrollY);
+/**
+ * The plan with the largest pixels, for a scene that begins `above` pixels below the top of the page. A scroll bar takes width only
+ * if this plan needs one: the bar of the moment can come from the old plan below a header or gauges that have just grown.
+ */
+function largest(above) {
+  const next = largestIn(innerWidth, above);
+  return above + next.h * next.size <= innerHeight ? next : largestIn($("scene").clientWidth, above);
+}
+
+function largestIn(width, above) {
+  const narrow = width < 640;
   const most = Math.max(...STAGES.map((stage) => office.stages[stage]));
   let next;
   for (let size = narrow ? 3 : 6; size >= 3; size--) {        // the largest pixels that need no scrolling
     next = plan(size, width, narrow, most);
     if (above + next.h * size <= innerHeight) break;
   }
-  next.h = Math.max(next.h, Math.floor((innerHeight - above) / next.size));      // floor down to the edge
+  return { ...next, h: Math.max(next.h, Math.floor((innerHeight - above) / next.size)) };       // floor down to the edge
+}
+
+function layout() {
+  const gauges = office.signals?.gauges ?? [], header = $("title").parentElement;
+  $("gauges").hidden = !gauges.length;
+  let next = largest(Math.ceil(header.getBoundingClientRect().bottom + scrollY));
+  gaugeHeight = gauges.length && next.columns > 2 ? signals.heightOnWall(gauges, next) : 0;
+  $("gauges").classList.toggle("row", !gaugeHeight);
+  if (gauges.length && !gaugeHeight) next = largest(Math.ceil($("scene").getBoundingClientRect().top + scrollY));
   if (JSON.stringify(next) === JSON.stringify(room)) return;
-  const old = room;
+  const old = room, scene = $("scene");
   room = next;
   document.documentElement.style.setProperty("--u", `${room.size}px`);
   scene.style.height = `${room.h * room.size}px`;
@@ -353,6 +372,7 @@ const standing = (place, stand) => (place === "break" ? room.stands[stand] : pla
 function render() {
   renderHeader();
   layout();
+  signals.renderGauges(office, room, gaugeHeight, (id) => openPanel({ kind: "gauge", id }));
   lines.renderStrip(room.strip ? room.strip.w * room.size : 0, room.size);
   lines.renderMap();
   for (const [index, stage] of STAGES.entries()) renderColumn($("wall").children[index], stage);
@@ -373,6 +393,7 @@ function renderHeader() {
   $("summary").classList.remove("bad");
   $("ask").hidden = !office.questions.length;
   setText($("ask"), say("header.questions", { n: office.questions.length }));
+  signals.renderAlerts(office.signals);
   const used = new Set(office.cards.map((card) => card.board));
   sync($("projects"), office.boards.filter((board) => used.has(board.slug) || !board.ok), (board) => board.slug,
     () => make("li"), (item, board) => {
@@ -1059,12 +1080,6 @@ async function fillPanel() {
   if (focused >= 0) (controls(body)[focused] ?? $("close")).focus();
 }
 
-function facts(body, rows) {
-  const list = make("dl");
-  for (const [name, value] of rows) list.append(make("dt", "", say(name)), make("dd", "", value));
-  body.append(list);
-}
-
 function section(body, name, rows) {
   if (name) body.append(make("h3", "", say(name)));
   if (!rows.length) return body.append(make("p", "", say("panel.nothing")));
@@ -1158,6 +1173,9 @@ const PANELS = {
     return say("panel.questions");
   },
 
+  alerts: async (body) => signals.alertPanel(body, office.signals),
+  gauge: async (body, { id }) => signals.gaugePanel(body, office, id),
+
   async runs(body) {
     section(body, "", lines.others().map((run) => {
       const line = make("a", "", run.title);
@@ -1190,6 +1208,7 @@ function listen() {
   scene.addEventListener("pointerleave", () => light(""));
   scene.addEventListener("focusout", () => light(""));
   for (const id of ["ask", "lead"]) $(id).addEventListener("click", () => openPanel({ kind: "questions" }));
+  $("alerts").addEventListener("click", () => openPanel({ kind: "alerts" }));
   $("close").addEventListener("click", () => $("panel").close());
   $("panel").addEventListener("click", (event) => event.target === $("panel") && $("panel").close());
   $("panel").addEventListener("close", () => $("panel").open || (panel = null));      // the browser says it late, and it can be open again
