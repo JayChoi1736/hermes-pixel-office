@@ -211,6 +211,60 @@ class Workshop(OfficeCase):
         self.demo.tool("lead", "cafe", "read_file")
         self.assertEqual(self.mark(), ["changing"])
 
+    def test_of_several_listed_chats_the_newest_record_decides(self):
+        """A change that is done in one chat does not outlast a newer command or answer in another one."""
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        def then(record, *values):
+            self.clock.sleep(1)
+            record("lead", *values)
+            return self.mark()
+        def says(session, role):
+            self.demo.on_profile("lead", ("INSERT INTO messages (session_id, role, timestamp) VALUES (?,?,?)", (session, role, self.clock())))
+        self.assertEqual(then(self.demo.tool, "bench", "patch"), ["changing"])
+        self.assertEqual(then(self.demo.call, "thread", "terminal"), ["talking"], "a newer command runs")
+        self.assertEqual(then(self.demo.tool, "thread", "terminal"), ["talking"], "and is done")
+        self.assertEqual(then(self.demo.call, "bench", "skill_manage"), ["changing"], "a change after an older command")
+        self.assertEqual(then(self.demo.tool, "bench", "skill_manage"), ["changing"])
+        self.assertEqual(then(self.demo.tool, "thread", ""), ["talking"], "a newer status line without a tool")
+        self.assertEqual(then(self.demo.call, "bench", "write_file"), ["changing"])
+        self.assertEqual(then(lambda _: says("thread", "user")), ["talking"], "a newer question")
+        self.assertEqual(then(self.demo.tool, "bench", "write_file"), ["changing"])
+        self.assertEqual(then(lambda _: says("thread", "assistant")), ["talking"], "a newer answer")
+        self.assertEqual(then(self.demo.call, "thread", "read_file"), ["talking"])
+        self.assertEqual(then(self.demo.call, "bench", "patch"), ["changing"])
+
+    def test_of_three_listed_chats_only_the_newest_counts_and_other_places_never(self):
+        for session, place, parent in (("bench", "bench-7001", None), ("one", "thread-1", "bench-7001"),
+                                       ("two", "thread-2", "bench-7001"), ("cafe", "cafe-7002", None)):
+            self.demo.chat("lead", "discord", session, place=place, parent=parent)
+        seen = []
+        for session, tool in (("one", "patch"), ("two", "discord_admin"), ("bench", "terminal"), ("cafe", "patch"),
+                              ("two", "read_file"), ("one", "cronjob_manage"), ("cafe", "terminal")):
+            self.clock.sleep(1)
+            self.demo.tool("lead", session, tool)
+            seen += self.mark()
+        self.assertEqual(seen, ["changing", "changing", "talking", "talking", "talking", "changing", "changing"])
+
+    def test_at_the_same_moment_the_message_that_was_saved_later_decides(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        seen = []
+        for session, tool in (("bench", "patch"), ("thread", "terminal"), ("bench", "patch"), ("thread", "patch"), ("bench", "terminal")):
+            self.demo.tool("lead", session, tool)
+            seen += self.mark()
+        self.assertEqual(seen, ["changing", "talking", "changing", "changing", "talking"])
+
+    def test_a_listed_chat_that_has_ended_does_not_hold_the_hammer(self):
+        self.demo.chat("lead", "discord", "bench", place="bench-7001")
+        self.demo.chat("lead", "discord", "thread", place="thread-1", parent="bench-7001")
+        self.demo.tool("lead", "thread", "terminal")
+        self.clock.sleep(1)
+        self.demo.tool("lead", "bench", "patch")
+        self.assertEqual(self.mark(), ["changing"])
+        self.demo.end_session("lead", "bench")
+        self.assertEqual(self.mark(), ["talking"])
+
     def test_only_the_tools_that_are_there_to_change_something_count(self):
         self.demo.chat("lead", "discord", "bench", place="bench-7001")
         for tool, mark in (("write_file", "changing"), ("terminal", "talking"), ("patch", "changing"), ("execute_code", "talking"),
