@@ -18,7 +18,7 @@ from unittest import mock
 from office import tour as tours
 from office.config import HERE
 from office.server import App, LocalServer
-from office.tests import Clock
+from office.tests import Clock, PageCase
 from office.tour import SCENES, TourServer, prepare
 
 
@@ -93,6 +93,24 @@ class Scenes(TourCase):
         self.assertEqual({scene for scene, seen in views.items() if set(seen) != {"office"}}, {"meeting", "replay"})
         self.assertEqual({view for seen in views.values() for view in seen}, {"office", "meeting", "away", "replay"})
         self.assertEqual({seen[-1] for seen in views.values()}, {"office"})
+
+
+class Lengths(PageCase):
+    def test_a_handoff_is_over_before_its_scene_ends(self):
+        """Also if the page has looked for new records right before this one, and looks again two seconds later."""
+        story = tours.Story(self.demo)
+        story.opening()
+        self.look(1)
+        left = {}
+        for name in ("review", "returned", "done"):
+            scene = getattr(story, name)()
+            self.clock.sleep(next(scene))
+            left[name] = next(scene) - 2
+            self.look()
+        for name, step in zip(left, self.page(width=1440)[1:]):
+            with self.subTest(name):
+                self.assertTrue(step["files"])
+                self.assertLess(step["lasted"], left[name] - 3)      # a real wall is wider than the one in this test, and a computer can be slow
 
 
 class Buttons(TourCase):

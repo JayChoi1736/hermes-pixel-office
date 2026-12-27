@@ -33,6 +33,8 @@ class Story:
     """The invented office of the tour. Each scene yields the seconds until its next record.
 
     A scene can be played again at any time, so each one first makes sure that it has what it needs.
+
+    The page sees a record up to two seconds after it was written, and then needs up to nine seconds to play a hand-off.
     """
 
     def __init__(self, demo: Demo):
@@ -110,7 +112,7 @@ class Story:
         card = self.held_by("maker", "kite", KITE)
         yield 0.5
         self.send(card)
-        yield 11
+        yield 13
 
     def returned(self):
         card = self.held_by("checker", "kite", KITE)
@@ -118,13 +120,13 @@ class Story:
         self.demo.request_changes(card, "maker")
         self.demo.start(card, "maker")
         self.demo.work(card, "patch")
-        yield 12
+        yield 13
 
     def done(self):
         card = self.held_by("checker", "bell", BELL)
         yield 0.5
         self.demo.complete(card)
-        yield 7
+        yield 11
 
     def helpers(self):
         card = self.held_by("maker", "kite", KITE)
@@ -146,7 +148,7 @@ class Story:
         yield 5
         self.demo.end_session(*self.demo.sessions.pop(self.window["moon"]))
         self.demo.block(self.window["moon"], "[BLOCKED] The little motor is too loud for the window.")
-        yield 4
+        yield 5
 
     def question(self):
         self.demo.block(self.cards["length"], QUESTION)
@@ -365,6 +367,6 @@ def run(port, language):
 
 
 def add_options(parser):
-    parser.add_argument("--tour", action="store_true", help="a guided tour of all features in about two and a half minutes, with its own server")
+    parser.add_argument("--tour", action="store_true", help="a guided tour of all features in less than three minutes, with its own server")
     parser.add_argument("--port", type=int, default=8121, help="port of the tour (default: 8121)")
     parser.add_argument("--language", choices=LANGUAGES, default="en", help="language of the tour (default: en)")

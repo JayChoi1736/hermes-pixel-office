@@ -11,7 +11,7 @@ The Python that Apple ships has no scrypt. The one from python.org has it.
 
 ## Take the tour
 
-The tour shows every feature in 13 scenes and takes about two and a half minutes. Everybody and everything in it is made up.
+The tour shows every feature in 13 scenes and takes less than three minutes. Everybody and everything in it is made up.
 
 1. Clone the repository and start the tour. You can choose any free port:
 

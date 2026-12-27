@@ -1,5 +1,5 @@
 // Plays states of the office to the whole page without a browser, on a clock of its own. For each step it prints the captions,
-// what somebody did with a file, the new lines of the log, the button for missed hand-offs, and what must never happen.
+// what somebody did with a file, how many seconds that took with its confetti, the new lines of the log, the button for missed hand-offs, and what must never happen.
 // test_handoffs.py starts it if this computer has Node: play_office.mjs <copy of office/web that exports its inside> < steps
 // A step is {state, seconds, press, hidden, open}, where `open` is the address after the #. The storage of the browser goes in and out, so that the next page can have it.
 import { readFileSync } from "node:fs";
@@ -147,7 +147,7 @@ for (const [index, step] of steps.entries()) {
   }
   if (step.press) document.getElementById("replay").listeners.click();
   const captions = new Set(), files = [], wrong = new Set(), noteFile = (text) => files.at(-1) === text || files.push(text);
-  let scenes = 0, helpers = {}, walked = false, slips = 0, gathered = 0;
+  let scenes = 0, helpers = {}, walked = false, slips = 0, gathered = 0, lasted = 0;
   const inDoor = new Set();
   for (let time = 0; time < step.seconds; time += 0.1) {
     now += 100;
@@ -174,6 +174,7 @@ for (const [index, step] of steps.entries()) {
     walked ||= people.some((person) => [...person.helpers.values()].some((figure) => positionOf(figure, spotOf(person.profile, person.seat)).part < 4));
     for (const person of people) if (person.file) noteFile(`${person.profile} ${person.face ? "holds" : "walks with"}${person.file.returned ? " returned" : ""}`);
     if (flights.size) noteFile("flies");
+    if (flights.size || inside().bursts.size || people.some(({ file }) => file)) lasted = time + 0.1;
     const carriers = people.filter(({ file }) => file).map(({ profile }) => profile);
     if (new Set(carriers).size < carriers.length) wrong.add("two workers of one bot carry a file");
     for (const { person } of moves) if (!people.includes(person)) wrong.add(`${nameOf(person)} walks and is not there`);
@@ -188,7 +189,7 @@ for (const [index, step] of steps.entries()) {
   const { people, tracks } = inside(), log = document.getElementById("log").children.map((line) => line.textContent);
   const button = document.getElementById("replay");
   shown.push({
-    captions: [...captions], scenes, files, wrong: [...wrong], log: log.slice(told), button: button.hidden ? "" : button.textContent,
+    captions: [...captions], scenes, files, lasted, wrong: [...wrong], log: log.slice(told), button: button.hidden ? "" : button.textContent,
     desks: people.filter(({ place, job }) => job && place === "desk").map(({ job, sits }) => [job.card, sits]), tracks: tracks.length,
     moving: people.filter(({ place }) => place === "moving").length, helpers, walked, slips, areas: inside().room.areas,
     gathered, inDoor: [...inDoor].sort(), away: people.filter(({ meeting, place }) => meeting && place === "gate").map(({ profile }) => profile).sort(),
