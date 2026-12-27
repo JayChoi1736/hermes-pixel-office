@@ -245,7 +245,7 @@ class Page(unittest.TestCase):
             self.assertEqual(sorted(table), sorted(english), name)
             for key, text in table.items():
                 self.assertEqual(set(re.findall(r"\{\w+\}", text)), set(re.findall(r"\{\w+\}", english[key])), f"{name} {key}")
-        used = set(re.findall(r"""["'`]((?:header|panel|card|team|stage|source|step|log|activity|run|stop|handoff|alerts|gauge)\.\w+)["'`]""", SCRIPTS))
+        used = set(re.findall(r"""["'`]((?:header|panel|card|team|stage|source|step|log|activity|run|stop|handoff|alerts|gauge|helper)\.\w+)["'`]""", SCRIPTS))
         self.assertLessEqual(used, set(english))
         unused = {key for key in english if key not in used and not re.match(r"(stage|source|step|log|activity|login|stop|handoff)\.|run\.(stalled|stopped)|alerts\.(warning|critical)|gauge\.(good|low|critical|old)$", key)}
         self.assertEqual(unused, set())

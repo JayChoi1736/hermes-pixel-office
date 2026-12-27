@@ -51,7 +51,9 @@ The plugin in the root of this repository also uses port 8113. Set another `port
 - Each bot has one area with its name. Each of its running cards has a worker there, with the paper on the desk and a
   speech bubble. All chats of a bot share one seat. A bot without work has one resting character.
 - A bot in a [workshop](#settings) chat wears a helmet and an orange vest, and swings a hammer while it changes something.
-- Subagents stand beside the seat of the job that started them.
+- A subagent is a small figure with a yellow badge, in the shirt of its team. It takes a slip of paper from the desk of the job
+  that started it to a place in front of that desk, says what it does, and brings the slip back when it ends. Each job shows
+  three of them, and "+N" opens the list of all. Whoever goes back has a green slip and no badge, and is not counted any more.
 - When a card goes to review, its worker brings the file to the reviewer. Both stand face to face under a short caption, and
   the reviewer sits down with the file. A returned file has a red mark, and the caption says how often the card came back.
   A finished card is carried to the wall. If the worker was not in the room, somebody else of that bot brings the file.
@@ -71,7 +73,7 @@ None of the idle life comes from a record. The "Idle life" switch at the top tur
 Select a worker or a paper to open its card. The card shows its full title, an open question, the first line of a newer
 reason if there is one, and the last five tool uses of its worker. Select a name to list all jobs of that bot. Select
 the lead at the door to read the questions. Tab, Enter, and Esc work too. If your system asks for reduced motion, nobody
-walks, no paper flies, and the cat sleeps. A hand-off then shows its caption and the new owner of the file for a moment.
+walks, no paper flies, subagents are at their places at once, and the cat sleeps. A hand-off then shows its caption and the new owner of the file for a moment.
 
 ## Follow a run of cards
 
@@ -302,6 +304,6 @@ python3 -m unittest discover -s office/tests -t .
 
 Three groups of tests need Node and are skipped without it. One checks on the lines and maps of many invented runs that no
 station, train, or text overlaps another and that no track suggests a link that is not there. Another plays hand-offs to
-the lines and checks how the trains move. The third plays them to the whole office page.
+the lines and checks how the trains move. The third plays them, and subagents that come and go, to the whole office page.
 
 To see the same idle life twice, add a seed to the address, for example http://127.0.0.1:8113/?seed=7.

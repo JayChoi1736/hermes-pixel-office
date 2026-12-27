@@ -1,6 +1,7 @@
 // The office page. It polls /state, gives every job a worker, and plays each hand-off that happens while it is open.
 // Card text only ever reaches the page through textContent.
 import * as handoffs from "./handoffs.js";
+import * as helpers from "./helpers.js";
 import * as lines from "./lines.js";
 import { $, button, clock, facts, language, make, say, setText, shortTitle, speak, sync } from "./page.js";
 import * as art from "./scene.js";
@@ -41,7 +42,7 @@ const colors = new Map();           // board -> colour of its papers
 const seen = new Map();             // board -> newest event this page has dealt with
 const travelling = new Map();       // card -> number of hand-offs that carry it right now
 const queues = new Map();           // person, bot or card -> the last thing it has to do
-const moves = new Set(), flights = new Set(), bursts = new Set(), pauses = new Set();
+const moves = new Set(), flights = new Set(), bursts = new Set(), pauses = new Set(), waits = new Set();
 let playing = 0;
 let replaying = null;               // {left, total, show, stopped} while missed hand-offs are shown again
 
@@ -70,7 +71,11 @@ const jobsOf = (profile) => office.jobs.filter((job) => job.profile === profile)
 const shortTicket = (ticket) => (ticket.length > 11 ? `…${ticket.slice(-10)}` : ticket);
 /** Work clothes over the normal look, while the job is a chat about the bots themselves. */
 const lookOf = ({ look, job }) => (job?.workshop ? { ...look, workshop: true } : look);
-const activityOf = (job) => say(`activity.${job?.activity ?? "idle"}`);
+const ownActivityOf = (job) => say(`activity.${job?.activity ?? "idle"}`);
+const delegates = (job) => (job?.helpers?.length ? say("activity.delegates", { n: job.helpers.length }) : "");
+/** What a bot does besides, while its subagents work. */
+const besides = (job) => (delegates(job) && job.activity !== "delegate" ? ownActivityOf(job) : "");
+const activityOf = (job) => [delegates(job) || ownActivityOf(job), besides(job)].filter(Boolean).join(", ");
 
 function colorOf(slug) {
   if (!colors.has(slug)) colors.set(slug, boardOf(slug)?.color || PAPERS[colors.size % PAPERS.length]);
@@ -134,7 +139,7 @@ function seatPeople(first) {
   const jobs = new Map(office.jobs.map((job) => [job.id, job]));
   for (const person of people) {
     person.job = jobs.get(person.job?.id) ?? null;
-    if (person.seat === SPARE_SEAT && !person.job?.workshop && !person.leaving) {
+    if (person.seat === SPARE_SEAT && !person.job?.workshop && !person.leaving && (person.job || !person.helpers.size)) {
       const seat = freeSeat(person.profile, person);
       if (seat === undefined) Object.assign(person, { job: null, leaving: true });
       else person.seat = seat;
@@ -159,18 +164,13 @@ function seatPeople(first) {
     const idle = mine.filter((person) => !person.job && !person.errand);
     if (!working) {
       const rests = idle.shift() ?? join(team.profile, freeSeat(team.profile), { atDesk: first });
-      rests.seat = freeSeat(team.profile, rests);
+      if (!rests.helpers.size) rests.seat = freeSeat(team.profile, rests);       // they come back to this desk
     }
     for (const person of idle) person.leaving = true;
     team.seats = Math.max(team.seats, ...present(team.profile).map((person) => (person.seat ?? 0) + 1));
   }
 
-  for (const person of people) {
-    const here = new Set((person.job?.helpers ?? []).map((helper) => helper.id));
-    for (const id of here)
-      if (!person.helpers.has(id)) person.helpers.set(id, { look: art.looksOf(id), out: first ? 1 : 0 });
-    for (const [id, helper] of person.helpers) helper.here = here.has(id);
-  }
+  for (const person of people) helpers.follow(person, first);
 }
 
 /** Give back empty seats. Only when nobody is looking: a finished card must not move the others. */
@@ -201,6 +201,7 @@ function settle(person) {
   const there = (goal) => person.place === goal && (goal !== "desk" || person.sits === person.seat);
   if (person.errand || (!person.leaving && there(goalOf()) && !queues.has(person))) return;
   queue([person], async () => {
+    await untilHelpersAreBack(person);
     const goal = goalOf(), { profile, seat, leaving } = person;
     if (person.errand || (leaving && isInHandoff(person))) return;       // first the file, then letGo() calls this again
     if (!there(goal)) {
@@ -450,8 +451,10 @@ let tracks = [];
 const hasOwnGap = (person) => person.job?.workshop || person.fromSpareSeat;
 
 /** Where somebody walks past texts now, and where somebody in work clothes is going to. */
-function gapsToKeepClear() {
-  return people.filter((person) => person.place === "moving" || hasOwnGap(person)).flatMap((person) => {
+const gapsToKeepClear = () => gapsOf(people.filter((person) => person.place === "moving" || hasOwnGap(person)));
+
+function gapsOf(walkers) {
+  return walkers.flatMap((person) => {
     const move = [...moves].find((move) => move.person === person);
     const seats = hasOwnGap(person) ? [person.seat, person.sits].filter((seat) => seat !== undefined) : [];
     const here = person.place === "moving" ? [() => ({ x: person.x, y: person.y + art.PERSON_H + 1 })] : [];
@@ -466,37 +469,45 @@ function createTeam({ profile }) {
   const area = make("section", "team"), openTeam = () => openPanel({ kind: "team", profile });
   const sign = button("sign", openTeam);
   sign.append(make("span", "name"), make("span", "count"));
-  area.append(sign, button("more", openTeam), make("div", "seats"));
+  const more = button("more", openTeam);
+  more.append(make("span"), make("span", "helping"));
+  area.append(sign, more, make("div", "seats"));
   return area;
 }
 
 function updateTeam(element, { profile, name }) {
   const area = room.areas[profile], jobs = jobsOf(profile), count = say("team.jobs", { n: jobs.length });
   const seated = present(profile).filter((person) => person.seat !== undefined).sort((a, b) => a.seat - b.seat);
-  const hidden = jobs.length - seated.filter((person) => person.job).length;
+  const seatless = jobs.filter((job) => !seated.some((person) => person.job === job)), hidden = seatless.length;
+  const helping = seatless.reduce((sum, job) => sum + job.helpers.length, 0);
   const [sign, more, seats] = element.children;
   put(element, room.x0 + area.column * room.cell, area.y, area.across * room.cell, area.h);
   const inner = Array.from({ length: area.across }, (_, index) => index + 1).find((line) => isTrack(area.column + line, area.y));
   const left = isTrack(area.column, area.y) ? 5 : 3, edge = isTrack(area.column + area.across, area.y) ? 5 : 3;
   const right = inner ? inner * room.cell - 5 : area.across * room.cell - edge;
-  Object.assign(sign.style, { left: `${left * room.size}px`, maxWidth: `${(right - left) * room.size}px` });
+  Object.assign(sign.style, { left: `${left * room.size}px`, maxWidth: `${(right - left - (helping ? 26 : 0)) * room.size}px` });
   more.style.right = `${edge * room.size}px`;
   setText(sign.firstElementChild, name);
   setText(sign.lastElementChild, jobs.length > 1 ? count : "");
   sign.setAttribute("aria-label", `${name}. ${jobs.length > 1 ? count : activityOf(jobs[0])}`);
   more.hidden = !hidden;
-  setText(more, `+${hidden}`);
-  more.setAttribute("aria-label", say("team.more", { name, n: hidden }));
+  setText(more.firstElementChild, `+${hidden}`);
+  setText(more.lastElementChild, helping ? `+${helping}` : "");
+  more.title = helping ? say("team.moreHelpers", { name, n: hidden, helpers: helping }) : say("team.more", { name, n: hidden });
+  more.setAttribute("aria-label", more.title);
   sync(seats, seated, (person) => person.key, createSeat, updateSeat);
+}
+
+function openJob({ job, profile }) {
+  openPanel(job?.card ? { kind: "card", card: job.card } : { kind: job ? "chats" : "team", profile });
 }
 
 function createSeat(person) {
   const seat = make("div", "seat"), words = make("span", "words");
-  const worker = button("worker", () => openPanel(person.job?.card ? { kind: "card", card: person.job.card }
-    : { kind: person.job ? "chats" : "team", profile: person.profile }));
+  const worker = button("worker", () => openJob(person));
   words.append(make("span", "ticket"), make("span", "title"));
   worker.append(make("span", "bubble"), words);
-  seat.append(worker, createPaper());
+  seat.append(worker, createPaper(), make("div", "helpers"));
   return seat;
 }
 
@@ -509,22 +520,26 @@ function whereabouts({ job, place, away }) {
 
 function updateSeat(seat, person) {
   const { job, profile } = person, area = room.areas[profile], spot = spotOf(profile, person.seat);
-  const card = job?.card && cardOf(job.card), [worker, paper] = seat.children;
+  const card = job?.card && cardOf(job.card), [worker, paper, places] = seat.children;
   const [bubble, words] = worker.children, [ticket, title] = words.children;
   put(seat, spot.x + 1 - room.x0 - area.column * room.cell, spot.y - area.y, room.cell - 2, art.ROW - 1);
   seat.style.setProperty("--desk", `${(spot.desk - spot.x) * room.size}px`);
   seat.dataset.card = job?.card ?? "";
   const line = area.column + (person.seat % room.wide);
   seat.classList.toggle("narrow", isTrack(line, spot.y) || isTrack(line + 1, spot.y));
-  bubble.className = `bubble ${job?.activity ?? "idle"}`;
+  bubble.className = `bubble ${delegates(job) ? "delegate" : job?.activity ?? "idle"}`;
   bubble.hidden = !job && person.place !== "desk";
-  setText(bubble, activityOf(job));
+  setText(bubble, delegates(job) || ownActivityOf(job));
   setText(ticket, card ? card.ticket : "");
-  if (card) setText(title, shortTitle(card.title));
-  else setText(title, whereabouts(person));
-  worker.setAttribute("aria-label", `${ticket.textContent} ${title.textContent || teams.get(profile).name}. ${bubble.textContent}`.trim());
+  const about = card ? shortTitle(card.title) : whereabouts(person);
+  setText(title, besides(job) || about);
+  title.classList.toggle("besides", Boolean(besides(job)));
+  worker.setAttribute("aria-label", `${ticket.textContent} ${about || teams.get(profile).name}. ${activityOf(job)}`.trim());
   paper.hidden = !card;
   if (card) updatePaper(paper, card, travelling.has(card.id));
+  const others = helpers.render(places, person, teams.get(profile).name, () => openJob(person));
+  seat.classList.toggle("helped", person.helpers.size > 0);
+  seat.classList.toggle("crowded", others > 0);
 }
 
 // ---- walking ---------------------------------------------------------------------------------------------------
@@ -654,11 +669,15 @@ function someoneOf(profile, card, other) {
     ?? join(profile, undefined, { errand: card, visits: true });
 }
 
+/** Whoever has subagents on their way back stays until these have handed over their slips. */
+const untilHelpersAreBack = (person) => (helpers.areBack(person) ? undefined : new Promise((done) => waits.add({ person, done })));
+
 /** The first half of a hand-off, up to the moment when `taker` has the file, or when it is on the wall. */
 async function bring({ event, file, giver, taker, again }, show) {
   const { card, kind } = event, [start, end] = WAYS[kind];
   const goal = again ? () => columnSpot(end) : paperSpot(card, end);
   const middle = giver && taker ? () => leftOf(taker) + 4 : under(giver ? end : start);
+  await Promise.all([giver, taker].filter(Boolean).map(untilHelpersAreBack));
   const scene = await handoffs.openScene(show, middle, handoffs.captionOf(event, again), () => room);
   const reveal = () => {
     scene.shown = true;
@@ -937,7 +956,7 @@ function Bag(items) {
   };
 }
 
-const withoutWork = (person) => !person.job && !person.errand && !person.leaving && person !== leadAtDoor();
+const withoutWork = (person) => !person.job && !person.errand && !person.leaving && !person.helpers.size && person !== leadAtDoor();
 const isNear = (profile, seat) => spotOf(profile, seat).y - room.wall < NEAR;
 const onBreak = (person) => person.rest || person.away === "break";
 
@@ -1077,8 +1096,8 @@ function frame(now) {
     const hasSpareSeat = person.seat === SPARE_SEAT || person.sits === SPARE_SEAT;
     person.fromSpareSeat = hasSpareSeat || (person.fromSpareSeat && person.place !== "desk");
   }
-  const growing = growHelpers(seconds);
-  if (tick !== drawn || growing) drawSeated(tick);
+  const helping = stepHelpers(seconds);
+  if (tick !== drawn || helping) drawSeated(tick);
   drawn = tick;
   const moving = moves.size || flights.size || bursts.size || cat.goal || people.some((person) => person.place === "moving");
   if (moving || movingDrawn) drawMoving(seconds, now, tick);
@@ -1096,18 +1115,34 @@ function stepPauses(seconds) {
   }
 }
 
-function growHelpers(seconds) {
-  let changed = false;
-  for (const person of people)
-    for (const [id, helper] of person.helpers) {
-      const goal = helper.here ? 1 : 0;
-      if (helper.out !== goal) {
-        const step = still.matches ? 1 : seconds * 2;
-        helper.out = helper.here ? Math.min(1, helper.out + step) : Math.max(0, helper.out - step);
-        changed = true;
-      } else if (!helper.here) person.helpers.delete(id);
-    }
-  return changed;
+/** Subagents on their way. They let everybody pass who walks through the gap beside the desk. */
+function stepHelpers(seconds) {
+  const count = () => people.reduce((sum, person) => sum + helpers.visible(person).length, 0), before = count();
+  let moved = false;
+  for (const person of people) {
+    if (!person.helpers.size || person.seat === undefined) continue;
+    const spot = spotOf(person.profile, person.seat), line = Math.round((spot.x - room.x0) / room.cell);
+    const isClear = () => !gapsOf(people.filter(({ place }) => place === "moving")).some((gap) => gap.line === line && gap.y > spot.y);
+    moved = helpers.step(person, spot, seconds, isClear) || moved;
+  }
+  if (count() !== before) render();         // the "+N" changes in the same frame as the figures
+  for (const wait of waits) {
+    if (!helpers.areBack(wait.person)) continue;
+    waits.delete(wait);
+    wait.done();
+  }
+  return moved;
+}
+
+/** Whoever has not entered a gap yet waits until the subagents who are already there have left it. New ones wait in turn. */
+function isGapBusy({ person, begun }) {
+  if (begun && person.y > room.walkY) return false;
+  const gaps = gapsOf([person]);
+  return people.some((other) => {
+    if (!other.helpers.size || other.seat === undefined) return false;
+    const spot = spotOf(other.profile, other.seat), line = Math.round((spot.x - room.x0) / room.cell);
+    return gaps.some((gap) => gap.line === line && gap.y > spot.y) && helpers.areInGap(other, spot);
+  });
 }
 
 function drawSeated(tick) {
@@ -1125,10 +1160,7 @@ function drawSeated(tick) {
           { hands: !hammers && ["run", "write"].includes(activity) && beat % 2, nap: sitting.rest === "nap" });
         if (sitting.rest === "nap") art.drawZs(ctx, spot.sitX, spot.sitY, beat);
       }
-      const helpers = [...(owner?.helpers.values() ?? [])];
-      helpers.slice(0, 2).forEach((helper, index) =>
-        art.drawHelper(ctx, helper.look, spot.desk + index * 6, spot.top, helper.out, (tick >> 2) % 2 === index ? 1 : 0));
-      if (helpers.length > 2) art.drawNumber(ctx, `+${helpers.length - 2}`, spot.desk, spot.y + 7, "#e8c170");
+      for (const person of mine) if (person.seat === seat && person.helpers.size) helpers.draw(ctx, person, spot, tick);
       art.drawDesk(ctx, spot.desk, spot.y, owner?.job?.activity, tick);
       if (sitting?.job?.workshop === "changing") art.drawHammer(ctx, sitting.look, spot.sitX, spot.sitY, tick);
     }
@@ -1193,7 +1225,11 @@ function drawMoving(seconds, now, tick) {
   for (const move of moves) {
     walking.set(move.person, move);
     move.wait -= seconds;
-    if (move.wait > 0 || (!move.hurry && !still.matches && isBehind(move))) continue;
+    if (move.wait > 0 || (!still.matches && ((!move.hurry && isBehind(move)) || isGapBusy(move)))) {
+      move.person.clip = move.way[0]().clip ?? 0;
+      continue;
+    }
+    move.begun = true;
     if (advance(move, seconds)) continue;
     moves.delete(move);
     move.done(true);
@@ -1293,7 +1329,9 @@ async function recentActivities(body, profile, sessions = []) {
 }
 
 function helperList(body, { helpers }) {
-  if (helpers.length) section(body, "panel.helpers", helpers.map((helper) => [activityOf(helper), duration(helper.since)]));
+  if (!helpers.length) return;
+  section(body, "panel.helpers", helpers.map((helper) => [activityOf(helper), duration(helper.since)]));
+  body.append(make("p", "", say("panel.subagent")));
 }
 
 const PANELS = {

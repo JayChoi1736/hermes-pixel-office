@@ -1,6 +1,7 @@
 {
   "activity.card": "Updating the card",
-  "activity.delegate": "Handing out work",
+  "activity.delegate": "Working with subagents",
+  "activity.delegates": "Working with subagents · {n}",
   "activity.github": "Working on GitHub",
   "activity.idle": "Free",
   "activity.look": "Viewing an image",
@@ -49,6 +50,8 @@
   "header.questions": "Waiting for you: {n}",
   "header.unreadable": "{name} cannot be read right now",
   "header.working": "Bots working: {bots} · Jobs: {jobs}",
+  "helper.label": "Subagent of {name}. {activity}.",
+  "helper.more": "Show {n} more subagents of {name}",
   "log.changes_requested": "{from} returned \"{card}\" to {to}",
   "log.completed": "{from} finished \"{card}\"",
   "log.review_requested": "{from} handed \"{card}\" to {to}",
@@ -60,7 +63,7 @@
   "panel.close": "Close",
   "panel.doing": "Doing now",
   "panel.gaveUp": "The bot tried several times and stopped.",
-  "panel.helpers": "Helpers",
+  "panel.helpers": "Subagents",
   "panel.jobs": "Working on",
   "panel.nobody": "nobody",
   "panel.nothing": "Nothing recorded yet.",
@@ -70,6 +73,7 @@
   "panel.recent": "Last activities",
   "panel.returned": "Returned by review",
   "panel.stage": "Stage",
+  "panel.subagent": "A subagent is a helper that this bot starts for one part of its task.",
   "panel.ticket": "Open ticket {ticket}",
   "panel.time": "Time on this card",
   "panel.timeline": "Stages so far",
@@ -123,5 +127,6 @@
   "team.atDoor": "At the door",
   "team.jobs": "{n} jobs",
   "team.more": "{name}: {n} more jobs",
+  "team.moreHelpers": "{name}: {n} more jobs with {helpers} subagents",
   "team.onBreak": "On a break"
 }
