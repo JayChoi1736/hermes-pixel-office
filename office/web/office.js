@@ -7,7 +7,6 @@ import * as art from "./scene.js";
 const POLL_MS = 2000;
 const MAX_PLAYS = 3;                // hand-offs that may be on their way at the same time; the rest apply at once
 const MAX_SEATS = 12;               // workers in one team area; more jobs are behind the "+N" next to the name
-const WORKSHOP_SEATS = MAX_SEATS + 1;       // a bot in work clothes gets the seat after them, so that a full area cannot hide it
 const STAGES = ["waiting", "development", "review", "done"];
 const PAPERS = ["#f2c14e", "#7fc8f8", "#a8e6a1", "#ff9aa2", "#cdb4f6", "#ffb677", "#8fe3d9", "#e6e6a8"];
 // What a bot without work does now and then: how long, and where its people stand. A nap happens at the own desk.
@@ -88,10 +87,15 @@ const workerOf = (card) => people.find((person) => person.job?.card === card && 
 const workerAt = (card, profile) => present(profile).find((person) => person.job?.card === card);
 const restingOf = (profile) => present(profile).find((person) => !person.job && !person.errand);
 
+/**
+ * Whoever stands at the door while a question is open. Somebody who is there or on the way stays the one, so that a job
+ * which begins in the meantime does not send a second person.
+ */
 function leadAtDoor() {
   if (!office.questions.length) return undefined;
   const all = present(office.lead).filter((person) => !person.errand);
-  return all.find((person) => person.place === "door") ?? all.find((person) => !person.job)
+  const onTheWay = (person) => person.place === "moving" && person.end?.() === room.waiting;
+  return all.find((person) => person.place === "door") ?? all.find(onTheWay) ?? all.find((person) => !person.job)
     ?? all.find((person) => !person.job.card) ?? all[0];
 }
 
@@ -107,8 +111,8 @@ function join(profile, seat, { atDesk = false, errand = "" } = {}) {
   return person;
 }
 
-/** The first of these seats that nobody else has, still sits in, or brings a returned paper to. */
-function freeSeat(profile, person, seats = MAX_SEATS) {
+/** The first seat below `limit` that nobody else has, still sits in, or brings a returned paper to. */
+function freeSeat(profile, person, limit = MAX_SEATS) {
   const taken = new Set();
   for (const other of people) {
     if (other.profile !== profile || other === person) continue;
@@ -116,7 +120,7 @@ function freeSeat(profile, person, seats = MAX_SEATS) {
     if (other.place === "desk") taken.add(other.sits);
     taken.add(other.returnsTo);
   }
-  for (let seat = 0; seat < seats; seat++) if (!taken.has(seat)) return seat;
+  for (let seat = 0; seat < limit; seat++) if (!taken.has(seat)) return seat;
   return undefined;
 }
 
@@ -141,7 +145,8 @@ function seatPeople(first) {
     if (given.has(job.id)) continue;
     const carrier = job.card && present(job.profile).find((person) => person.errand === job.card);
     const free = carrier || restingOf(job.profile);
-    const seat = free?.seat ?? freeSeat(job.profile, undefined, job.workshop ? WORKSHOP_SEATS : MAX_SEATS);
+    // Work clothes get the seat after the others, so that a full area cannot hide them.
+    const seat = free?.seat ?? freeSeat(job.profile, undefined, job.workshop ? MAX_SEATS + 1 : MAX_SEATS);
     if (seat === undefined) continue;
     Object.assign(free ?? join(job.profile, seat, { atDesk: first }), { job, seat, errand: "" });
   }
@@ -418,7 +423,8 @@ function updatePaper(paper, card, away) {
 
 /**
  * The gaps between the seats that a bot in work clothes uses: the line of the grid they are on, and how far down they go.
- * Texts beside them stay narrower for as long as the bot wears the clothes, so that it never walks over a label.
+ * It is in such a gap now, will be on its way, or passes it to its seat. Texts beside them stay narrower for as long as
+ * the bot wears the clothes, so that it never walks over a label.
  */
 let tracks = [];
 
@@ -426,7 +432,8 @@ function workshopTracks() {
   return people.filter((person) => person.job?.workshop).flatMap((person) => {
     const way = [...moves].find((move) => move.person === person)?.way ?? [];
     const seats = [person.seat, person.sits].filter((seat) => seat !== undefined);
-    return [...way, ...seats.map((seat) => gapBeside(person.profile, seat))].map((point) => point())
+    const here = person.place === "moving" ? [() => ({ x: person.x, y: person.y + art.PERSON_H })] : [];
+    return [...way, ...here, ...seats.map((seat) => gapBeside(person.profile, seat))].map((point) => point())
       .filter(({ y }) => y > room.walkY).map(({ x, y }) => ({ line: Math.round((x + 4 - room.x0) / room.cell), y }));
   });
 }
@@ -1003,8 +1010,8 @@ function drawMoving(seconds, now, tick) {
     }
     art.drawPerson(ctx, lookOf(person), person.x, person.y,
       move ? { step: Math.floor(now / move.pace), sad: move.sad } : {});
-    if (person.job?.workshop === "changing") art.drawCarriedHammer(ctx, person.look, person.x, person.y, tick);
     if (move?.paper) art.drawPaper(ctx, person.x + 4, person.y + 6, move.paper);
+    if (person.job?.workshop === "changing") art.drawCarriedHammer(ctx, person.look, person.x, person.y, tick);
     ctx.restore();
   };
   const walkers = people.filter((person) => person.place === "moving");

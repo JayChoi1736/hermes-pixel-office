@@ -53,6 +53,15 @@ SELECT tool, CASE WHEN tool='tool_call' AND json_valid(arguments) THEN json_extr
 FROM call WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id=call.session_id AND m.id > answer
                             AND m.role='tool' AND m.tool_call_id=call.id)
 ORDER BY key LIMIT 1"""
+# Every chat of a bot in the places of `workshop` and in threads there, also those that have ended, each with its status
+# line, its newest message, and `newest`, the time of the later of the two.
+LISTED = """
+SELECT s.id, coalesce(s.last_activity_description, '') AS status, coalesce(s.last_activity_at, 0) AS status_at,
+       coalesce(m.id, 0) AS message_id, coalesce(m.timestamp, 0) AS message_at, m.role, m.tool_name,
+       max(coalesce(s.last_activity_at, s.started_at, 0), coalesce(m.timestamp, 0)) AS newest
+FROM sessions s LEFT JOIN messages m ON m.id = (SELECT max(id) FROM messages WHERE session_id = s.id)
+WHERE coalesce(s.source, '') NOT IN ('kanban', 'subagent') AND (s.chat_id IN ({places})
+      OR (json_valid(s.origin_json) AND json_extract(s.origin_json, '$.parent_chat_id') IN ({places})))"""
 ACTIVITY_PREFIX = (("web_", "research"), ("browser", "research"), ("kanban_", "card"), ("mcp__github__", "github"))
 TOOL_RUNNING = re.compile(r"(?:tool running|executing tool|sequential tool running \(\d+s\)|"
                           r"executing \d+ tools concurrently|concurrent tools running \(\d+s, \d+ remaining): ([\w-]+)")
@@ -421,47 +430,37 @@ class Records:
             if job:
                 job["helpers"].append({"id": row["id"], "since": row["started_at"],
                                        "activity": current_activity(row["last_activity_description"])})
-        mark = self._workshop(db, self.config.workshop.get(profile), chats)
+        mark = self._workshop_mark(db, self.config.workshop.get(profile), chats)
         return list(jobs.values()) + self._one_seat(profile, list(chats.values()), mark)
 
-    def _workshop(self, db, places, chats):
-        """What the chats in one of these places, or in a thread there, say about the bot. Without such a chat nothing,
+    def _workshop_mark(self, db, places, chats):
+        """What the chats in these places, and in threads there, say about the bot: nothing while none of them counts,
         "changing" while the newest record of them all is a tool that is there to change something, else "talking".
-        Of two records from the same moment, the one with the later message is the newer one."""
+        A chat that has ended or gone quiet keeps the newest record until another one is newer, so that a change which
+        is over does not come back. Of two records from the same moment the one with the later message is the newer."""
         if not places or not chats:
             return ""
-        rows = db.execute(f"SELECT id, chat_id, origin_json AS payload, last_activity_at, last_activity_description "
-                          f"FROM sessions WHERE id IN ({','.join('?' * len(chats))})", list(chats)).fetchall()
-
-        def newest(row):
-            tool, said, number = self._tool_in_use(db, row)
-            return max(chats[row["id"]]["active"], said), number, tool
-
-        found = [newest(row) for row in rows if row["chat_id"] in places or payload_of(row).get("parent_chat_id") in places]
-        if not found:
+        listed = db.execute(LISTED.format(places=",".join("?" * len(places))), [*places, *places]).fetchall()
+        if not any(row["id"] in chats for row in listed):
             return ""
-        return "changing" if max(found, key=lambda record: record[:2])[2] in CHANGING else "talking"
+        last = max(listed, key=lambda row: (row["newest"], row["message_id"], row["id"] in chats))
+        return "changing" if last["id"] in chats and self._tool_in_use(db, last) in CHANGING else "talking"
 
     @staticmethod
-    def _tool_in_use(db, session):
-        """(the tool, when the newest message of the chat was saved, the number of that message). The tool is the one
-        that runs now, or that ran last if the bot has done nothing since. Hermes saves each call before the tool starts
-        and each result when it ends. The status line is saved only once a minute, so it counts only when it is newer
-        than the messages. Then it also ends a tool, because the bot reads or writes an answer."""
-        last = db.execute("SELECT id, role, tool_name, timestamp FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 1",
-                          (session["id"],)).fetchone()
-        said, number = (last["timestamp"] or 0, last["id"]) if last else (0, 0)
-        status = session["last_activity_description"] or ""
-        newer = not last or (session["last_activity_at"] or 0) > said
+    def _tool_in_use(db, chat):
+        """The tool that runs now in this row of LISTED, or that ran last if the bot has done nothing since. Hermes saves
+        each call before the tool starts and each result when it ends. The status line is saved only once a minute, so
+        it counts only when it is newer than the messages. Then it also ends a tool, because the bot reads or writes
+        an answer."""
+        newer = not chat["message_id"] or chat["status_at"] > chat["message_at"]
         # These two do not say what runs now: the next call may have started, or the wrapper hides the name.
-        if newer and running_tool(status) != "tool_call" and not status.startswith("tool completed"):
-            tool = running_tool(status)
-        elif last and last["role"] in ("assistant", "tool"):
-            call = db.execute(OPEN_CALL, (session["id"],)).fetchone()
-            tool = (call["inner"] or call["tool"]) if call else last["tool_name"] if last["role"] == "tool" else ""
-        else:
-            tool = ""
-        return tool, said, number
+        if newer and running_tool(chat["status"]) != "tool_call" and not chat["status"].startswith("tool completed"):
+            return running_tool(chat["status"])
+        if chat["role"] in ("assistant", "tool"):
+            call = db.execute(OPEN_CALL, (chat["id"],)).fetchone()
+            if call:
+                return call["inner"] or call["tool"]
+        return chat["tool_name"] if chat["role"] == "tool" else ""
 
     @staticmethod
     def _one_seat(profile, chats, workshop):
